@@ -201,8 +201,17 @@ The ARM64 runtime harness was exercised against the generated profiles with the
 checked-in HBC fixtures, including numeric returns, ASCII string replacement
 and preserved HBC bytes. ARM64 emulation ran the release ELF from HBC 98 Maven
 builds `250829098.0.18` and `250829098.0.19`. The generated HBC 99 profile for
-`260318099.0.9` was compared with the symbol/DWARF extractor. Runtime testing
-of that version requires an Android process with an initialized Java VM.
+`260318099.0.9` also passed in an emulated ARM64 guest using Android 27 ART.
+The three generated profiles matched the symbol/DWARF extractor on all fields.
+
+The release test's `org.purehermes.test.MainActivity` also has a command-line
+entry point for guests with ART and no activity manager. With `classes.dex`,
+the ARM64 native libraries and a matching fixture available inside the guest,
+set `LD_LIBRARY_PATH` to the library directory and run:
+
+```sh
+dalvikvm64 -cp classes.dex org.purehermes.test.MainActivity /path/to/fixture.hbc
+```
 
 The stripped-ELF fixture tests use the NDK LLVM tools on `PATH`.
 
