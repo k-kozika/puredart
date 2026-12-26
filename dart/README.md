@@ -160,14 +160,28 @@ only ordinary instance fields in the table. Static and late fields, getters
 and setter invocation require separate VM handling. Referenced values
 are returned as `vm::Object` views and unboxed values as `int64_t` or `double`.
 
-The caller supplies the field table. The pinned Blutter emitter still provides
-its existing ABI v5 metadata. `FieldMetadata` has its own version and is
-validated when the reader is created.
+Export the tables from a compressed-pointer Android ARM64 APK using the
+pinned Blutter and its usual build dependencies:
+
+```sh
+uv run --locked --group blutter python dart/tools/blutter/export_layout.py   app.apk build/analysis --metadata-class Sample
+```
+
+Include `puredart_layout.h` and pass `puredart::generated::field_metadata`
+to `FieldReader::create()`. Link `blutter_meta.cpp` as usual. This runs an
+isolated Blutter build and leaves the pinned submodule unchanged. The field
+metadata includes parent classes, sizes and offsets. The emitter skips static
+and late fields and unboxed slots whose integer or double storage it cannot
+establish. Retained names support lookup by name. Nameless entries can be
+selected by owner CID and offset when Blutter has identified the slot.
+The reader also accepts a manually reviewed table. Both sources use
+the versioned `FieldMetadata` schema alongside the existing Blutter ABI v5.
 
 ### Reading List and Map
 
 `vm::CollectionReader` accepts the target's compressed-pointer CIDs and
-offsets in a `vm::CollectionLayout`. `list_length()` and `list_at()` support
+offsets in a `vm::CollectionLayout`. For current built-in collection layouts,
+use `puredart::generated::collection_layout` from the same export. `list_length()` and `list_at()` support
 fixed, growable and immutable built-in lists. Growable lists use the logical
 length and validate it against the backing array. `map_entries()` traverses
 built-in mutable and const compact maps in insertion order and skips deleted
