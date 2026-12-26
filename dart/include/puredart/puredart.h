@@ -1,6 +1,7 @@
 #pragma once
 
 #include "puredart/bootstrap.h"
+#include "puredart/collections.h"
 #include "puredart/context.h"
 #include "puredart/fields.h"
 #include "puredart/hook.h"

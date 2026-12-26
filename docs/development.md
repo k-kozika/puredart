@@ -101,12 +101,16 @@ adb push build-device/puredart_arm64_runtime_tests /data/local/tmp/
 adb shell /data/local/tmp/puredart_arm64_runtime_tests
 adb push build-device/puredart_arm64_field_tests /data/local/tmp/
 adb shell /data/local/tmp/puredart_arm64_field_tests
+adb push build-device/puredart_arm64_collection_tests /data/local/tmp/
+adb shell /data/local/tmp/puredart_arm64_collection_tests
 ```
 
 The runtime tests execute synthetic Dart-convention functions and check
 argument changes, integer/FP returns, register/SP restoration, capacity,
 duplicate rejection, and removal/reinstallation. The field tests use
-synthetic objects to verify tagged and unboxed reads and inheritance. Run on both 4 KiB and 16 KiB page-size
+synthetic objects to verify tagged and unboxed reads and inheritance. The
+collection tests cover fixed and growable arrays, compact maps, deleted
+entries and invalid layouts. Run on both 4 KiB and 16 KiB page-size
 configurations when devices are available.
 
 For Hermes, follow [Reproduce the Android suite](../hermes/README.md#reproduce-the-android-suite).

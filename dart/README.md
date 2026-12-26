@@ -162,8 +162,22 @@ are returned as `vm::Object` views and unboxed values as `int64_t` or `double`.
 
 The caller supplies the field table. The pinned Blutter emitter still provides
 its existing ABI v5 metadata. `FieldMetadata` has its own version and is
-validated when the reader is created. Collection traversal and writes are
-outside this API.
+validated when the reader is created.
+
+### Reading List and Map
+
+`vm::CollectionReader` accepts the target's compressed-pointer CIDs and
+offsets in a `vm::CollectionLayout`. `list_length()` and `list_at()` support
+fixed, growable and immutable built-in lists. Growable lists use the logical
+length and validate it against the backing array. `map_entries()` traverses
+built-in mutable and const compact maps in insertion order and skips deleted
+slots. `map_find()` supports null, integer and bool keys with the raw lookup
+semantics of this API.
+
+Results distinguish Dart null, unsupported CIDs, invalid objects, missing keys
+and out-of-range indexes. Returned objects are borrowed callback-scoped views.
+The reader never invokes Dart getters, custom `hashCode` or equality. Typed
+data, custom collection classes and writes require separate handling.
 
 ## Metadata options
 

@@ -59,6 +59,7 @@ public:
     [[nodiscard]] std::optional<std::string> string() const;
 
 private:
+    friend class CollectionReader;
     friend class FieldReader;
 
     const MemoryMap& memory() const noexcept;
