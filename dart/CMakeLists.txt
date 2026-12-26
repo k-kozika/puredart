@@ -18,6 +18,7 @@ if(PUREDART_ENABLE_RUNTIME_HOOKS)
 endif()
 
 set(PUREDART_SOURCES
+    src/fields.cpp
     src/meta.cpp
     src/vm.cpp
 )
@@ -95,6 +96,9 @@ if(PUREDART_BUILD_TESTS AND NOT ANDROID)
     endif()
     target_link_libraries(puredart_tests PRIVATE puredart::core Threads::Threads)
     add_test(NAME puredart_tests COMMAND puredart_tests)
+    add_executable(puredart_field_tests tests/meta_fixture.cpp tests/field_tests.cpp)
+    target_link_libraries(puredart_field_tests PRIVATE puredart::core)
+    add_test(NAME puredart_field_tests COMMAND puredart_field_tests)
     add_executable(puredart_stale_metadata tests/meta_fixture.cpp tests/stale_metadata.cpp)
     target_compile_definitions(puredart_stale_metadata PRIVATE PURE_TEST_STALE_METADATA)
     target_link_libraries(puredart_stale_metadata PRIVATE puredart::core)
@@ -140,4 +144,6 @@ if(PUREDART_BUILD_DEVICE_TESTS)
         tests/arm64_runtime_targets.S tests/meta_fixture.cpp)
     target_link_libraries(puredart_arm64_runtime_tests PRIVATE puredart::core purenative::core)
     target_compile_options(puredart_arm64_runtime_tests PRIVATE -mbranch-protection=standard)
+    add_executable(puredart_arm64_field_tests tests/meta_fixture.cpp tests/field_tests.cpp)
+    target_link_libraries(puredart_arm64_field_tests PRIVATE puredart::core)
 endif()

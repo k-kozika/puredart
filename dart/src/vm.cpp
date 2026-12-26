@@ -50,7 +50,7 @@ uint64_t heap_from_register(uintptr_t heap_register) noexcept {
 }
 
 uintptr_t decompress(uint32_t compressed, uint64_t heap) noexcept {
-    return static_cast<uintptr_t>(heap + static_cast<int32_t>(compressed));
+    return static_cast<uintptr_t>(heap + compressed);
 }
 
 uintptr_t untag(uintptr_t tagged) noexcept {
@@ -94,7 +94,9 @@ uint32_t class_id(uintptr_t address, const MemoryMap& map) noexcept {
     const auto& bundle = meta::puredart_bundle();
     if (bundle.abi_version != PUREDART_META_VERSION) return 0;
     const auto& layout = bundle.layout;
-    const uint32_t tags = *reinterpret_cast<const uint32_t*>(address);
+    if (layout.class_id_tag_pos >= 32) return 0;
+    uint32_t tags;
+    std::memcpy(&tags, reinterpret_cast<const void*>(address), sizeof(tags));
     return (tags >> layout.class_id_tag_pos) & layout.class_id_tag_mask;
 }
 

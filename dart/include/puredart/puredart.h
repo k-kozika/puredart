@@ -2,6 +2,7 @@
 
 #include "puredart/bootstrap.h"
 #include "puredart/context.h"
+#include "puredart/fields.h"
 #include "puredart/hook.h"
 #include "puredart/meta.h"
 #include "puredart/vm.h"

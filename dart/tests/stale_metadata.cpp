@@ -1,4 +1,4 @@
-#include "puredart/vm.h"
+#include "puredart/fields.h"
 
 int main() {
     using namespace puredart;
@@ -18,4 +18,5 @@ int main() {
     const vm::Object boxed(address + vm::kHeapObjectTag, 0, &map);
     if (boxed.cid() || boxed.integer() || boxed.number() || boxed.boolean() ||
         boxed.string() || boxed.class_info()) return 9;
+    if (vm::FieldReader::create({vm::FieldMetadata::kVersion, nullptr, 0})) return 10;
 }

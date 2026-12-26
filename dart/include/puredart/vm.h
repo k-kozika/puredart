@@ -59,6 +59,8 @@ public:
     [[nodiscard]] std::optional<std::string> string() const;
 
 private:
+    friend class FieldReader;
+
     const MemoryMap& memory() const noexcept;
 
     [[nodiscard]] std::optional<uintptr_t> raw_field(uint32_t offset) const noexcept;

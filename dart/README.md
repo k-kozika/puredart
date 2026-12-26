@@ -129,10 +129,41 @@ It also exposes CID and the tagged address. `from_compressed()` explicitly
 interprets compressed fields/constants; register objects are already expanded.
 An absent object is invalid, while Smi zero is a valid value.
 
-Heap values and memory-map snapshots are callback-scoped. Do not retain them
-across GC/isolate transitions. Memory-map checks are bounds checks, not GC
-synchronization. The adapter offers no general fields, collection traversal,
-heap writes, allocation, or Dart runtime invocation.
+Treat heap views and their memory maps as callback-scoped. Complete reads
+before any operation that can trigger a GC or change isolates.
+
+### Reading instance fields
+
+`vm::FieldReader` uses `vm::FieldMetadata` for the exact target APK. Provide
+each concrete class CID, its parent CID, the end of its instance fields and
+its declarations in offset order. Each declaration includes the byte offset
+from the untagged address and whether it stores a compressed tagged value,
+an unboxed `int32`, an unboxed `int64` or an unboxed `double`. Validate the
+representation against the AOT layout. A Dart source type alone does not
+establish how the VM stored a field.
+
+```cpp
+const auto reader = puredart::vm::FieldReader::create(apk_field_metadata);
+// receiver is an Object captured using the target's calling convention.
+const auto count = reader ? reader->read(receiver, "count") : std::nullopt;
+if (count) {
+    if (const auto* boxed = std::get_if<puredart::vm::Object>(&*count)) {
+        const auto integer = boxed->integer();
+        // Use the integer before the callback ends.
+    }
+}
+```
+
+Name lookup finds the nearest declaration in the inheritance chain. For an
+unnamed or shadowed field, use `read(receiver, declaring_cid, offset)`. Include
+only ordinary instance fields in the table. Static and late fields, getters
+and setter invocation require separate VM handling. Referenced values
+are returned as `vm::Object` views and unboxed values as `int64_t` or `double`.
+
+The caller supplies the field table. The pinned Blutter emitter still provides
+its existing ABI v5 metadata. `FieldMetadata` has its own version and is
+validated when the reader is created. Collection traversal and writes are
+outside this API.
 
 ## Metadata options
 

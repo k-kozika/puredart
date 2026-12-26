@@ -99,11 +99,14 @@ cmake -S dart -B build-device \
 cmake --build build-device
 adb push build-device/puredart_arm64_runtime_tests /data/local/tmp/
 adb shell /data/local/tmp/puredart_arm64_runtime_tests
+adb push build-device/puredart_arm64_field_tests /data/local/tmp/
+adb shell /data/local/tmp/puredart_arm64_field_tests
 ```
 
-These tests execute synthetic Dart-convention functions to check argument
-changes, integer/FP returns, register/SP restoration, capacity, duplicate
-rejection, and removal/reinstallation. Run on both 4 KiB and 16 KiB page-size
+The runtime tests execute synthetic Dart-convention functions and check
+argument changes, integer/FP returns, register/SP restoration, capacity,
+duplicate rejection, and removal/reinstallation. The field tests use
+synthetic objects to verify tagged and unboxed reads and inheritance. Run on both 4 KiB and 16 KiB page-size
 configurations when devices are available.
 
 For Hermes, follow [Reproduce the Android suite](../hermes/README.md#reproduce-the-android-suite).
