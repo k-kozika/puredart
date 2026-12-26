@@ -20,6 +20,8 @@ struct CallState {
     StackFramePtr frame;
     bool before;
     std::optional<HermesValue> output;
+    const PinnedHermesValue* return_slot{};
+    bool property_exception{};
 
     std::optional<HermesValue> value(std::optional<size_t> index) const {
         if (!index) return frame.getThisArgRef();
@@ -28,6 +30,7 @@ struct CallState {
     }
 
     JSObject* object(std::optional<size_t> index) const {
+        if (property_exception) return nullptr;
         auto receiver = value(index);
         if (!receiver || !receiver->isObject()) return nullptr;
         auto* object = vmcast<JSObject>(*receiver);
@@ -77,6 +80,52 @@ std::optional<NamedPropertyDescriptor> own_descriptor(Runtime& runtime, JSObject
     return *descriptor;
 }
 
+bool set_property(CallState& state, std::optional<size_t> index, std::u16string_view name,
+                  HermesValue value) {
+    auto* object = state.object(index);
+    if (!object) return false;
+    auto& runtime = state.runtime;
+    const auto descriptor = own_descriptor(runtime, object, name);
+    if (!descriptor || !descriptor->flags.writable) return false;
+    if (state.before) {
+        if (value.isNumber() && !SmallHermesValue::canInlineDouble(value.getNumber())) return false;
+        JSObject::setNamedSlotValueUnsafe(
+            object, runtime, *descriptor, SmallHermesValue::encodeHermesValue(value, runtime));
+    } else {
+        GCScope handles(runtime);
+        const auto receiver = runtime.makeHandle(object);
+        const auto rooted = runtime.makeHandle(value);
+        const auto encoded = SmallHermesValue::encodeHermesValue(rooted.get(), runtime);
+        JSObject::setNamedSlotValueUnsafe(receiver.get(), runtime, *descriptor, encoded);
+    }
+    return true;
+}
+
+bool define_property(CallState& state, std::optional<size_t> index, std::u16string_view name,
+                     HermesValue value) {
+    if (state.before || (!name.empty() && hermes::toArrayIndex(name.begin(), name.end())))
+        return false;
+    auto* object = state.object(index);
+    if (!object || !object->isExtensible()) return false;
+
+    auto& runtime = state.runtime;
+    GCScope handles(runtime);
+    const auto receiver = runtime.makeHandle(object);
+    const auto rooted = runtime.makeHandle(value);
+    auto symbol = runtime.getIdentifierTable().getSymbolHandle(
+        runtime, UTF16Ref(name.data(), name.size()));
+    if (symbol == ExecutionStatus::EXCEPTION) {
+        state.property_exception = true;
+        return false;
+    }
+    NamedPropertyDescriptor existing;
+    if (JSObject::getOwnNamedDescriptor(receiver, runtime, (*symbol).get(), existing)) return false;
+    const auto status = JSObject::defineNewOwnProperty(
+        receiver, runtime, (*symbol).get(), PropertyFlags::defaultNewNamedPropertyFlags(), rooted);
+    state.property_exception = status == ExecutionStatus::EXCEPTION;
+    return !state.property_exception;
+}
+
 struct CallbackScope {
     CallbackScope() { in_callback = true; }
     ~CallbackScope() { in_callback = false; }
@@ -84,29 +133,43 @@ struct CallbackScope {
 }  // namespace
 
 struct InterpreterAccess {
-    static std::optional<HermesValue> dispatch(Runtime& runtime, CodeBlock* code,
-                                                StackFramePtr frame, bool before,
-                                                std::optional<HermesValue> result = std::nullopt) {
-        if (!active_hook || in_callback || frame.isConstructorCall()) return result;
+    static bool active() { return active_hook && !in_callback; }
+
+    static void dispatch(CallState& state, CodeBlock* code) {
+        if (!active() || state.frame.isConstructorCall()) return;
         const auto* provider = code->getRuntimeModule()->getBytecode();
-        if (!llvh::isa<hermes::hbc::BCProviderFromBuffer>(provider)) return result;
+        if (!llvh::isa<hermes::hbc::BCProviderFromBuffer>(provider)) return;
         const auto bytecode = provider->getRawBuffer();
         for (auto* hook = active_hook; hook; hook = hook->previous_) {
             if (code->getFunctionID() != hook->function_) continue;
             const auto& target = hook->bundle_->bytes();
             if (bytecode.size() != target.size() ||
                 !std::equal(bytecode.begin(), bytecode.end(), target.begin())) continue;
-            const auto callback = before ? hook->before_ : hook->after_;
-            if (!callback) return result;
-            NoAllocScope no_alloc(runtime);
-            NoRJSScope no_js(runtime);
-            CallState state{runtime, frame, before, result};
+            const auto callback = state.before ? hook->before_ : hook->after_;
+            if (!callback) return;
+            NoRJSScope no_js(state.runtime);
             CallContext context{&state};
             CallbackScope scope;
             callback(context, hook->user_data_);
-            return state.output;
+            return;
         }
-        return result;
+    }
+
+    static std::optional<HermesValue> before(Runtime& runtime, CodeBlock* code,
+                                              StackFramePtr frame) {
+        NoAllocScope no_alloc(runtime);
+        CallState state{runtime, frame, true, std::nullopt};
+        dispatch(state, code);
+        return state.output;
+    }
+
+    static CallResult<HermesValue> after(Runtime& runtime, CodeBlock* code,
+                                        StackFramePtr frame, const PinnedHermesValue& result) {
+        CallState state{runtime, frame, false, std::nullopt, &result};
+        dispatch(state, code);
+        if (state.property_exception) return ExecutionStatus::EXCEPTION;
+        // The interpreter register is a GC root and may have been relocated.
+        return state.output.value_or(result);
     }
 };
 
@@ -157,7 +220,8 @@ PUREHERMES_API bool CallContext::skip(PrimitiveValue result) noexcept {
 }
 PUREHERMES_API std::optional<PrimitiveValue> CallContext::result() const noexcept {
     auto& state = *static_cast<CallState*>(state_);
-    return !state.before && state.output ? decode(*state.output) : std::nullopt;
+    if (state.before) return std::nullopt;
+    return decode(state.output.value_or(*state.return_slot));
 }
 PUREHERMES_API bool CallContext::set_result(PrimitiveValue value) noexcept {
     auto& state = *static_cast<CallState*>(state_);
@@ -177,16 +241,23 @@ PUREHERMES_API std::optional<PrimitiveValue> CallContext::own_property(
 }
 PUREHERMES_API bool CallContext::set_own_property(
     std::optional<size_t> index, std::u16string_view name, PrimitiveValue value) noexcept {
+    return set_property(*static_cast<CallState*>(state_), index, name, encode(value));
+}
+PUREHERMES_API bool CallContext::set_own_property_from(
+    std::optional<size_t> index, std::u16string_view name, std::optional<size_t> source) noexcept {
     auto& state = *static_cast<CallState*>(state_);
-    auto* object = state.object(index);
-    if (!object) return false;
-    auto descriptor = own_descriptor(state.runtime, object, name);
-    if (!descriptor || !descriptor->flags.writable) return false;
-    auto encoded = encode(value);
-    if (encoded.isNumber() && !SmallHermesValue::canInlineDouble(encoded.getNumber())) return false;
-    JSObject::setNamedSlotValueUnsafe(
-        object, state.runtime, *descriptor, SmallHermesValue::encodeHermesValue(encoded, state.runtime));
-    return true;
+    const auto value = state.value(source);
+    return value && set_property(state, index, name, *value);
+}
+PUREHERMES_API bool CallContext::define_own_property(
+    std::optional<size_t> index, std::u16string_view name, PrimitiveValue value) noexcept {
+    return define_property(*static_cast<CallState*>(state_), index, name, encode(value));
+}
+PUREHERMES_API bool CallContext::define_own_property_from(
+    std::optional<size_t> index, std::u16string_view name, std::optional<size_t> source) noexcept {
+    auto& state = *static_cast<CallState*>(state_);
+    const auto value = state.value(source);
+    return value && define_property(state, index, name, *value);
 }
 #undef PUREHERMES_API
 }  // namespace purehermes

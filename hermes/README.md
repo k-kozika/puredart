@@ -289,16 +289,21 @@ purehermes::InterpreterHook hook(
   or thrown call has no after callback. Constructors and generator/async
   function bodies are outside this API. Inlined calls have no callee frame.
 - Own-property access works on ordinary object receivers and arguments.
-  It reads primitive values from existing data slots and updates writable
-  slots through the VM's slot setter. Number writes require a value the
-  current property representation can store inline. Missing slots,
-  accessors, inherited properties, proxies, array indexes and additions
-  are unsupported. Operations return an empty optional or false for an
-  unsupported target. These APIs operate on a callback's objects directly.
-  They do not monitor the application's property accesses.
-- The callback context is valid during the callback. Do not invoke JS, enter
-  the runtime elsewhere, or use a context from another thread. Callbacks use
-  a `noexcept` function pointer and run without VM allocation.
+  It reads primitives from existing data slots. `set_own_property_from`
+  copies a value from `this` or an argument into an existing writable slot,
+  including heap references. The VM's slot setter applies the write barrier.
+- The before callback updates existing slots without VM allocation.
+  The after callback can also store boxed numbers and use
+  `define_own_property` or `define_own_property_from` to create an own data
+  property on an extensible ordinary object. The VM roots the receiver,
+  property name, and source value during allocation. Existing properties
+  retain their attributes. Accessors, prototype traversal, proxies,
+  host objects, and array indexes are outside this API.
+- Property changes on callback objects are explicit. A successful allocation
+  may move VM objects, and the adapter rereads the rooted return register
+  after the callback. VM exceptions from property creation reach the caller.
+  Do not invoke JS or use the callback context on another thread. The
+  callback context expires at the end of the callback.
 - This adapter is a separate integration from the release `HookPlan`. The
   `after` callback is its normal-return API. Use the profile-based
   `on_return` API with supported stock VM binaries.

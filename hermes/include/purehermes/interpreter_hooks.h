@@ -24,6 +24,13 @@ class CallContext {
                                                std::u16string_view name) const noexcept;
     bool set_own_property(std::optional<size_t> argument, std::u16string_view name,
                           PrimitiveValue value) noexcept;
+    bool set_own_property_from(std::optional<size_t> argument, std::u16string_view name,
+                               std::optional<size_t> source) noexcept;
+    // Creation may allocate. Call it from the normal-return callback.
+    bool define_own_property(std::optional<size_t> argument, std::u16string_view name,
+                             PrimitiveValue value) noexcept;
+    bool define_own_property_from(std::optional<size_t> argument, std::u16string_view name,
+                                  std::optional<size_t> source) noexcept;
 
    private:
     friend struct InterpreterAccess;

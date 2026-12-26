@@ -14,8 +14,8 @@ SITES = (
     (
         "    // Allocate the registers for the new frame. As with ProhibitInvoke,",
         "    // A skipped call leaves the caller's frame installed.\n"
-        "    if (auto skipped = ::purehermes::InterpreterAccess::dispatch(\n"
-        "            runtime, curCodeBlock, newFrame, /* before */ true)) {\n"
+        "    if (auto skipped = ::purehermes::InterpreterAccess::before(\n"
+        "            runtime, curCodeBlock, newFrame)) {\n"
         "#ifdef HERMES_MEMORY_INSTRUMENTATION\n"
         "      runtime.popCallStack();\n"
         "#endif\n"
@@ -26,8 +26,8 @@ SITES = (
     (
         "        // Allocate the registers for the new frame.\n",
         "        // Write the skipped result in the caller and resume at its next opcode.\n"
-        "        if (auto skipped = ::purehermes::InterpreterAccess::dispatch(\n"
-        "                runtime, calleeBlock, newFrame, /* before */ true)) {\n"
+        "        if (auto skipped = ::purehermes::InterpreterAccess::before(\n"
+        "                runtime, calleeBlock, newFrame)) {\n"
         "#ifdef HERMES_MEMORY_INSTRUMENTATION\n"
         "          runtime.popCallStack();\n"
         "#endif\n"
@@ -38,9 +38,24 @@ SITES = (
         "        // Allocate the registers for the new frame.\n",
     ),
     (
+        "        PROFILER_EXIT_FUNCTION(curCodeBlock);\n"
+        "\n#ifdef HERMES_MEMORY_INSTRUMENTATION\n"
+        "        runtime.popCallStack();\n"
+        "#endif\n\n"
+        "        // Store the return value.\n"
         "        res = O1REG(Ret);\n",
-        "        res = *::purehermes::InterpreterAccess::dispatch(\n"
-        "            runtime, curCodeBlock, FRAME, /* before */ false, O1REG(Ret));\n",
+        "        if (::purehermes::InterpreterAccess::active()) {\n"
+        "          CAPTURE_IP_ASSIGN(auto hooked, ::purehermes::InterpreterAccess::after(\n"
+        "              runtime, curCodeBlock, FRAME, O1REG(Ret)));\n"
+        "          if (hooked == ExecutionStatus::EXCEPTION) goto exception;\n"
+        "          res = *hooked;\n"
+        "        } else {\n"
+        "          res = O1REG(Ret);\n"
+        "        }\n\n"
+        "        PROFILER_EXIT_FUNCTION(curCodeBlock);\n"
+        "\n#ifdef HERMES_MEMORY_INSTRUMENTATION\n"
+        "        runtime.popCallStack();\n"
+        "#endif\n",
     ),
 )
 
