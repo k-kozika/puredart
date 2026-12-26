@@ -238,6 +238,88 @@ The stripped-ELF fixture tests use the NDK LLVM tools on `PATH`.
 uv run --locked python hermes/tests/test_scan_profile.py
 ```
 
+## Before, skip and own properties in an embedded Hermes VM
+
+Build the source adapter for the pinned HBC 99 interpreter with JIT disabled.
+The build leaves the original pinned sources and release-profile artifacts
+available and writes the adapted VM under `android-interpreter-hooks/lib/`.
+
+```sh
+uv run --locked --group build python hermes/tools/build_toolchains.py \
+  --versions 99 --interpreter-hooks --link-page-size 16384
+```
+
+Link the adapted VM and `purehermes::core` into the app. Register a
+`purehermes::InterpreterHook` in a lexical scope on the thread running JS.
+The `Bundle` and optional user data must outlive the registration.
+
+```cpp
+#include <purehermes/interpreter_hooks.h>
+
+auto bundle = purehermes::Bundle::read_file("app.hbc");
+auto id = bundle.function("update").id;
+purehermes::InterpreterHook hook(
+    bundle, {id},
+    [](purehermes::CallContext& call, void*) noexcept {
+        if (call.argument_count() == 0) {
+            call.skip(0.0);
+            return;
+        }
+        call.set_argument(0, 5.0);
+        call.set_own_property(std::nullopt, u"enabled", true);
+    },
+    [](purehermes::CallContext& call, void*) noexcept {
+        const auto value = call.result();
+        if (value && std::holds_alternative<double>(*value)) {
+            call.set_result(std::get<double>(*value) + 1);
+        }
+    });
+// Invoke the selected function through the app's Hermes runtime in this scope.
+```
+
+- The adapter matches the entire bytecode buffer and function ID. An
+  innermost matching registration determines both callbacks. A registration
+  covers every runtime executing that HBC on the registering thread.
+- Ordinary interpreted calls from JSI or JavaScript run the before callback
+  before parameters are read. It can inspect the actual argument count and
+  copy Number, bool, null and undefined arguments and receiver. Replacements
+  address existing explicit argument slots.
+- Skip returns the supplied primitive immediately. The after callback runs
+  on a normal bytecode return and can replace it with a primitive. A skipped
+  or thrown call has no after callback. Constructors and generator/async
+  function bodies are outside this API. Inlined calls have no callee frame.
+- Own-property access works on ordinary object receivers and arguments.
+  It reads primitive values from existing data slots and updates writable
+  slots through the VM's slot setter. Number writes require a value the
+  current property representation can store inline. Missing slots,
+  accessors, inherited properties, proxies, array indexes and additions
+  are unsupported. Operations return an empty optional or false for an
+  unsupported target. These APIs operate on a callback's objects directly.
+  They do not monitor the application's property accesses.
+- The callback context is valid during the callback. Do not invoke JS, enter
+  the runtime elsewhere, or use a context from another thread. Callbacks use
+  a `noexcept` function pointer and run without VM allocation.
+- This adapter is a separate integration from the release `HookPlan`. The
+  `after` callback is its normal-return API. Use the profile-based
+  `on_return` API with supported stock VM binaries.
+
+The native Android regression program is
+`hermes/tests/interpreter_device.cpp`. An Android CMake consumer can include
+`hermes/tests/interpreter_device.cmake` after adding this repository as a
+subdirectory, with `HERMES_VM` set to the adapted ELF and `HERMES_SOURCE`
+pointing to the pinned source. Compile `hermes/tests/interpreter_fixture.js`
+with the pinned `hermesc -O -emit-binary`. Load the resulting `libtest.so`
+through the Android suite's `MainActivity` with the adapted VM, fbjni, and the
+fixture. On a headless ART guest, use its command-line entry point with the
+fixture path. The suite reports the page size and checks the hook behavior.
+
+The adapted HBC 99 suite passed in a headless ARM64 QEMU guest with Android 15
+ART and a 16 KiB kernel. The suite exercised calls from JSI and JavaScript,
+skip and normal return, shared bytecode offsets, recursion, exception and
+constructor behavior, and own-property reads and writes across two runtimes.
+The stock HBC 98 and 99 release-profile suites also passed on that 16 KiB
+guest with 40 matched return callbacks each.
+
 ## Reproduce the Android suite
 
 Prerequisites: uv, Java, Clang, Ninja, Android SDK platform 35 and build tools

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the four pinned official compilers and Android VMs, without source edits.
+"""Build the four pinned official compilers and Android VMs.
 
 Run with uv run --group build. SDK/NDK and JDK are external prerequisites.
 Downloaded archives and builds are cached under the pinned commit in build/.
@@ -12,6 +12,7 @@ import sys
 import urllib.request
 import zipfile
 
+from interpreter_adapter import stage
 from toolchains import fetch_source, format_pins, toolchain
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -37,7 +38,7 @@ def prepare_fbjni(work):
     return root
 
 
-def build(v, work, ndk, cmake, jobs, fbjni, link_page_size):
+def build(v, work, ndk, cmake, jobs, fbjni, link_page_size, interpreter_hooks):
     tc = toolchain(v, work)
     source = fetch_source(v, work)
     common = [
@@ -82,12 +83,16 @@ def build(v, work, ndk, cmake, jobs, fbjni, link_page_size):
             "-Dfbjni_DIR=" + str(ROOT / "hermes/cmake/fbjni"),
             "-DFBJNI_ROOT=" + str(fbjni),
         ]
-    run([cmake, "-S", source, "-B", tc / "android", *common, *options])
+    android = tc / "android"
+    if interpreter_hooks:
+        source = stage(source, tc / "interpreter-hooks-source")
+        android = tc / "android-interpreter-hooks"
+    run([cmake, "-S", source, "-B", android, *common, *options])
     run(
         [
             cmake,
             "--build",
-            tc / "android",
+            android,
             "--target",
             "libhermes" if v == 96 else "hermesvm",
             "-j",
@@ -116,7 +121,14 @@ if __name__ == "__main__":
     p.add_argument("--cmake", default=shutil.which("cmake"))
     p.add_argument("--jobs", default="4")
     p.add_argument("--link-page-size", type=int, choices=[4096, 16384], default=16384)
+    p.add_argument(
+        "--interpreter-hooks",
+        action="store_true",
+        help="build a separate HBC 99 VM with the source adapter",
+    )
     a = p.parse_args()
+    if a.interpreter_hooks and (a.versions != [99] or a.fetch_only):
+        p.error("--interpreter-hooks requires --versions 99 and a build")
     work = ROOT / "build/hermes-toolchains"
     work.mkdir(parents=True, exist_ok=True)
     if a.fetch_only:
@@ -126,4 +138,13 @@ if __name__ == "__main__":
         ndk = find_ndk(a.ndk, version="27.1.12297006")
         fbjni = prepare_fbjni(work)
         for version in a.versions:
-            build(version, work, ndk, a.cmake, a.jobs, fbjni, a.link_page_size)
+            build(
+                version,
+                work,
+                ndk,
+                a.cmake,
+                a.jobs,
+                fbjni,
+                a.link_page_size,
+                a.interpreter_hooks,
+            )
