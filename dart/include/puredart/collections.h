@@ -18,14 +18,18 @@ struct MapLayout {
 };
 
 struct CollectionLayout {
-    static constexpr uint32_t kVersion = 1;
+    static constexpr uint32_t kVersion = 2;
     uint32_t version;
     uint32_t null_cid;
     ListLayout list;
     MapLayout map;
+    uint32_t canonical_tag_mask{};
 };
 
-enum class CollectionStatus { ok, null_value, unsupported_cid, invalid_object, out_of_range, not_found };
+enum class CollectionStatus {
+    ok, null_value, unsupported_cid, invalid_object, out_of_range, not_found,
+    immutable, incompatible_value
+};
 
 template <class T>
 struct CollectionResult {
@@ -50,16 +54,27 @@ public:
     CollectionResult<std::vector<MapEntry>> map_entries(const Object&) const;
     CollectionResult<Object> map_find(const Object&, const MapKey&) const;
 
+    // Replace an existing Smi with a new Smi of the same Dart type.
+    CollectionStatus list_set_smi(const Object&, size_t index, int64_t value) const noexcept;
+    CollectionStatus map_replace_smi(const Object&, const MapKey&, int64_t value) const noexcept;
+
 private:
     struct Array {
         Object storage;
         size_t length{};
     };
 
+    struct MapData {
+        Array array;
+        size_t used{}, count{};
+    };
+
     explicit CollectionReader(CollectionLayout layout) : layout_(layout) {}
     CollectionStatus object_status(const Object&) const noexcept;
     CollectionResult<Array> fixed_array(const Object&) const noexcept;
     CollectionResult<Array> list(const Object&) const noexcept;
+    CollectionResult<MapData> map_data(const Object&) const noexcept;
+    CollectionStatus store_smi(const Array&, size_t index, int64_t value) const noexcept;
     CollectionResult<Object> element(const Array&, size_t index) const noexcept;
     std::optional<size_t> read_smi(const Object&, uint32_t offset) const noexcept;
     std::optional<Object> read_ref(const Object&, size_t offset) const noexcept;

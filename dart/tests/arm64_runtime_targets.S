@@ -19,8 +19,27 @@ test_dart_target:
     mov x29,x15
     add x0,x0,x1
     ldp x29,x30,[x15],#16
+    .global test_dart_return
+test_dart_return:
     ret
     .size test_dart_target, .-test_dart_target
+
+    .global test_recursive_target
+    .type test_recursive_target, %function
+test_recursive_target:
+    bti c
+    stp x29,x30,[x15,#-16]!
+    mov x29,x15
+    cbz x0, .Lrecursive_return
+    sub x0,x0,#1
+    bl test_recursive_target
+    add x0,x0,#1
+.Lrecursive_return:
+    ldp x29,x30,[x15],#16
+    .global test_recursive_return
+test_recursive_return:
+    ret
+    .size test_recursive_target, .-test_recursive_target
 
     // x0=output, x1/x2=arguments, d0=FP argument.
     // test_call_dart_at also takes the target address in x3.

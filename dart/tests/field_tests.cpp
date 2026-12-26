@@ -4,6 +4,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 using namespace puredart::vm;
 
@@ -32,20 +36,20 @@ T value(const std::optional<FieldValue>& found) {
 int main() {
     using Storage = FieldStorage;
     const InstanceField base[] = {
-        {"count", 8, Storage::compressed_tagged},
-        {"", 12, Storage::int32},
+        {"count", 8, Storage::compressed_tagged, true},
+        {"", 12, Storage::int32, true},
     };
     const InstanceField child[] = {
-        {"count", 16, Storage::int64},
-        {"score", 24, Storage::float64},
-        {"nested", 32, Storage::compressed_tagged},
+        {"count", 16, Storage::int64, true},
+        {"score", 24, Storage::float64, true},
+        {"nested", 32, Storage::compressed_tagged, true},
         {"missing_page", 36, Storage::compressed_tagged},
     };
     const ClassFields classes[] = {
         {100, 0, 16, base, std::size(base)},
         {110, 100, 40, child, std::size(child)},
     };
-    const FieldMetadata metadata{FieldMetadata::kVersion, classes, std::size(classes)};
+    const FieldMetadata metadata{FieldMetadata::kVersion, classes, std::size(classes), 2};
     auto reader = FieldReader::create(metadata);
     expect(reader.has_value(), "compatible field metadata");
 
@@ -85,10 +89,44 @@ int main() {
            "reject wrong owner and empty name lookup");
     expect(!reader->read(Object(0, 0), "count") && !reader->read(Object{}, "count"),
            "reject Smi and absent receiver");
+    expect(reader->write_scalar(object, "count", int64_t{81}) &&
+               value<int64_t>(reader->read(object, "count")) == 81, "replace int64");
+    expect(reader->write_scalar(object, "score", 4.25) &&
+               value<double>(reader->read(object, "score")) == 4.25, "replace double");
+    expect(reader->write_scalar(object, 100, 12, int64_t{-31}) &&
+               value<int64_t>(reader->read(object, 100, 12)) == -31, "replace int32");
+    expect(reader->write_scalar(object, 100, 8, int64_t{-(1 << 30)}) &&
+               value<Object>(reader->read(object, 100, 8)).integer() == -(1 << 30),
+           "replace inherited Smi at its lower bound");
+    expect(!reader->write_scalar(object, 100, 8, INT64_C(1) << 30) &&
+               !reader->write_scalar(object, 100, 12, INT64_C(1) << 31) &&
+               !reader->write_scalar(object, "score", int64_t{1}) &&
+               !reader->write_scalar(object, "nested", int64_t{1}) &&
+               !reader->write_scalar(object, "missing_page", int64_t{1}),
+           "reject overflow, wrong type, reference and immutable descriptor");
+    write(bytes.data(), 0, (110u << layout.class_id_tag_pos) | 2u);
+    expect(!reader->write_scalar(object, "count", int64_t{1}), "reject canonical instance");
     write(bytes.data(), 0, 120u << layout.class_id_tag_pos);
     expect(!reader->read(object, "count"), "receiver CID must be described");
 
-    expect(!FieldReader::create({0, classes, std::size(classes)}),
+#if defined(__linux__)
+    const size_t page = sysconf(_SC_PAGESIZE);
+    auto* readonly = static_cast<unsigned char*>(mmap(nullptr, page, PROT_READ | PROT_WRITE,
+                                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    expect(readonly != MAP_FAILED, "allocate field mapping");
+    write(readonly, 0, 110u << layout.class_id_tag_pos);
+    write(readonly, 16, int64_t{75});
+    expect(mprotect(readonly, page, PROT_READ) == 0, "protect read-only field");
+    const auto read_map = MemoryMap::read();
+    const Object readonly_object(reinterpret_cast<uintptr_t>(readonly) | kHeapObjectTag,
+                                 heap, &read_map);
+    expect(value<int64_t>(reader->read(readonly_object, "count")) == 75 &&
+               !reader->write_scalar(readonly_object, "count", int64_t{76}),
+           "read-only pages can be inspected but reject writes");
+    munmap(readonly, page);
+#endif
+
+    expect(!FieldReader::create({1, classes, std::size(classes)}),
            "incompatible field schema is rejected");
     const ClassFields missing_parent[] = {{110, 100, 40, child, std::size(child)}};
     expect(!FieldReader::create({FieldMetadata::kVersion, missing_parent, 1}),

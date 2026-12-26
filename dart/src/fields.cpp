@@ -80,30 +80,82 @@ std::optional<FieldReader> FieldReader::create(const FieldMetadata& metadata) no
     return FieldReader(metadata);
 }
 
-std::optional<FieldValue> FieldReader::read(const Object& object,
-                                           std::string_view name) const noexcept {
-    if (name.empty() || object.is_smi() || !object.valid()) return std::nullopt;
+const InstanceField* FieldReader::find(const Object& object, std::string_view name) const noexcept {
+    if (name.empty() || object.is_smi() || !object.valid()) return nullptr;
     for (auto* row = find_class(metadata_, object.cid()); row;
          row = find_class(metadata_, row->parent_cid)) {
         for (size_t i = 0; i < row->field_count; ++i) {
-            if (row->fields[i].name == name) return load(object, row->fields[i]);
+            if (row->fields[i].name == name) return &row->fields[i];
         }
     }
-    return std::nullopt;
+    return nullptr;
 }
 
-std::optional<FieldValue> FieldReader::read(const Object& object, uint32_t declaring_cid,
-                                           uint32_t offset) const noexcept {
-    if (object.is_smi() || !object.valid()) return std::nullopt;
+const InstanceField* FieldReader::find(const Object& object, uint32_t declaring_cid,
+                                       uint32_t offset) const noexcept {
+    if (object.is_smi() || !object.valid()) return nullptr;
     for (auto* row = find_class(metadata_, object.cid()); row;
          row = find_class(metadata_, row->parent_cid)) {
         if (row->cid != declaring_cid) continue;
         for (size_t i = 0; i < row->field_count; ++i) {
-            if (row->fields[i].offset == offset) return load(object, row->fields[i]);
+            if (row->fields[i].offset == offset) return &row->fields[i];
         }
         break;
     }
-    return std::nullopt;
+    return nullptr;
+}
+
+std::optional<FieldValue> FieldReader::read(const Object& object,
+                                            std::string_view name) const noexcept {
+    const auto* field = find(object, name);
+    return field ? load(object, *field) : std::nullopt;
+}
+
+std::optional<FieldValue> FieldReader::read(const Object& object, uint32_t declaring_cid,
+                                            uint32_t offset) const noexcept {
+    const auto* field = find(object, declaring_cid, offset);
+    return field ? load(object, *field) : std::nullopt;
+}
+
+bool FieldReader::write_scalar(const Object& object, std::string_view name,
+                               ScalarFieldValue value) const noexcept {
+    const auto* field = find(object, name);
+    return field && store(object, *field, value);
+}
+
+bool FieldReader::write_scalar(const Object& object, uint32_t declaring_cid, uint32_t offset,
+                               ScalarFieldValue value) const noexcept {
+    const auto* field = find(object, declaring_cid, offset);
+    return field && store(object, *field, value);
+}
+
+bool FieldReader::store(const Object& object, const InstanceField& field,
+                        ScalarFieldValue value) const noexcept {
+    if (!field.writable || !object.mutable_instance(metadata_.canonical_tag_mask) ||
+        field.offset > std::numeric_limits<uintptr_t>::max() - object.address())
+        return false;
+    const auto* integer = std::get_if<int64_t>(&value);
+    if (field.storage == FieldStorage::compressed_tagged)
+        return integer && object.write_smi(field.offset, *integer);
+
+    const auto address = object.address() + field.offset;
+    if (!object.memory().writable(address, field_width(field.storage))) return false;
+    auto* target = reinterpret_cast<void*>(address);
+    if (field.storage == FieldStorage::float64) {
+        const auto* number = std::get_if<double>(&value);
+        if (!number) return false;
+        std::memcpy(target, number, sizeof(*number));
+    } else if (!integer) {
+        return false;
+    } else if (field.storage == FieldStorage::int64) {
+        std::memcpy(target, integer, sizeof(*integer));
+    } else {
+        if (*integer < std::numeric_limits<int32_t>::min() ||
+            *integer > std::numeric_limits<int32_t>::max()) return false;
+        const auto narrowed = static_cast<int32_t>(*integer);
+        std::memcpy(target, &narrowed, sizeof(narrowed));
+    }
+    return true;
 }
 
 std::optional<FieldValue> FieldReader::load(const Object& object,

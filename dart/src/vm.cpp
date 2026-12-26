@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace puredart::vm {
@@ -31,12 +32,12 @@ void append_utf8(std::string& result, uint32_t code_point) {
 }
 
 bool range_access(const std::vector<MemoryMap::Range>& ranges, uintptr_t address,
-                  size_t length) noexcept {
+                  size_t length, bool writable) noexcept {
     if (length == 0) return true;
     const uintptr_t end = address + length;
     if (end < address) return false;
     for (const MemoryMap::Range& range : ranges) {
-        if (address >= range.start && end <= range.end) {
+        if (address >= range.start && end <= range.end && (!writable || range.writable)) {
             return true;
         }
     }
@@ -78,7 +79,7 @@ MemoryMap MemoryMap::read() {
         if (std::sscanf(line, "%llx-%llx %7s", &start, &end, permissions) != 3 ||
             permissions[0] != 'r') continue;
         map.ranges_.push_back(
-            {static_cast<uintptr_t>(start), static_cast<uintptr_t>(end)});
+            {static_cast<uintptr_t>(start), static_cast<uintptr_t>(end), permissions[1] == 'w'});
     }
     std::fclose(file);
 #endif
@@ -86,7 +87,11 @@ MemoryMap MemoryMap::read() {
 }
 
 bool MemoryMap::mapped(uintptr_t address, size_t length) const noexcept {
-    return range_access(ranges_, address, length);
+    return range_access(ranges_, address, length, false);
+}
+
+bool MemoryMap::writable(uintptr_t address, size_t length) const noexcept {
+    return range_access(ranges_, address, length, true);
 }
 
 uint32_t class_id(uintptr_t address, const MemoryMap& map) noexcept {
@@ -135,6 +140,31 @@ uint32_t Object::cid() const noexcept {
 
 const meta::ClassInfo* Object::class_info() const noexcept {
     return meta::class_by_id(cid());
+}
+
+bool Object::mutable_instance(uint32_t canonical_tag_mask) const noexcept {
+    if (!canonical_tag_mask || is_smi() || !memory().mapped(address(), sizeof(uint32_t)))
+        return false;
+    uint32_t tags;
+    std::memcpy(&tags, reinterpret_cast<const void*>(address()), sizeof(tags));
+    return (tags & canonical_tag_mask) == 0;
+}
+
+bool Object::write_smi(size_t offset, int64_t value) const noexcept {
+    constexpr int64_t min = -(int64_t{1} << 30);
+    constexpr int64_t max = (int64_t{1} << 30) - 1;
+    if (value < min || value > max || offset > std::numeric_limits<uintptr_t>::max() - address())
+        return false;
+    const auto slot = address() + offset;
+    if (!memory().writable(slot, sizeof(uint32_t))) return false;
+    uint32_t old;
+    std::memcpy(&old, reinterpret_cast<const void*>(slot), sizeof(old));
+    // Keep the representation and Dart type of the existing slot. Heap
+    // references require the VM's mutation and write-barrier path.
+    if (is_heap_object(old)) return false;
+    const uint32_t encoded = static_cast<uint32_t>(value * 2);
+    std::memcpy(reinterpret_cast<void*>(slot), &encoded, sizeof(encoded));
+    return true;
 }
 
 std::optional<uintptr_t> Object::raw_field(uint32_t offset) const noexcept {

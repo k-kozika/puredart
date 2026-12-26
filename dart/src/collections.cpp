@@ -137,7 +137,8 @@ CollectionResult<Object> CollectionReader::list_at(const Object& object,
                                       : CollectionResult<Object>{result.status};
 }
 
-CollectionResult<std::vector<MapEntry>> CollectionReader::map_entries(const Object& object) const {
+CollectionResult<CollectionReader::MapData> CollectionReader::map_data(
+        const Object& object) const noexcept {
     const auto status = object_status(object);
     if (status != Status::ok) return {status};
     const auto& layout = layout_.map;
@@ -152,16 +153,22 @@ CollectionResult<std::vector<MapEntry>> CollectionReader::map_entries(const Obje
     const auto array = fixed_array(*data);
     if (array.status != Status::ok || *used > array.value.length) return {Status::invalid_object};
 
+    return {Status::ok, {array.value, *used, *used / 2 - *deleted}};
+}
+
+CollectionResult<std::vector<MapEntry>> CollectionReader::map_entries(const Object& object) const {
+    const auto map = map_data(object);
+    if (map.status != Status::ok) return {map.status};
+    const auto& [array, used, count] = map.value;
     std::vector<MapEntry> entries;
-    const size_t count = *used / 2 - *deleted;
     entries.reserve(count);
-    for (size_t i = 0; i < *used; i += 2) {
-        const auto key = element(array.value, i);
+    for (size_t i = 0; i < used; i += 2) {
+        const auto key = element(array, i);
         if (key.status == Status::invalid_object) return {Status::invalid_object};
         // Dart marks a deleted compact-map slot with a reference to the data array.
-        if (key.value.tagged() == data->tagged()) continue;
+        if (key.value.tagged() == array.storage.tagged()) continue;
         if (entries.size() == count) return {Status::invalid_object};
-        const auto value = element(array.value, i + 1);
+        const auto value = element(array, i + 1);
         if (value.status == Status::invalid_object) return {Status::invalid_object};
         entries.push_back({key.value, value.value});
     }
@@ -185,6 +192,44 @@ CollectionResult<Object> CollectionReader::map_find(const Object& object, const 
         }
     }
     return {Status::not_found};
+}
+
+Status CollectionReader::store_smi(const Array& array, size_t index, int64_t value) const noexcept {
+    if (index >= array.length) return Status::out_of_range;
+    if (array.storage.cid() != layout_.list.array_cid ||
+        !array.storage.mutable_instance(layout_.canonical_tag_mask)) return Status::immutable;
+    const auto offset = layout_.list.array_data_offset + index * kWordSize;
+    return array.storage.write_smi(offset, value) ? Status::ok : Status::incompatible_value;
+}
+
+Status CollectionReader::list_set_smi(const Object& object, size_t index, int64_t value) const noexcept {
+    const auto array = list(object);
+    if (array.status != Status::ok) return array.status;
+    if (!object.mutable_instance(layout_.canonical_tag_mask)) return Status::immutable;
+    return store_smi(array.value, index, value);
+}
+
+Status CollectionReader::map_replace_smi(const Object& object, const MapKey& key,
+                                          int64_t value) const noexcept {
+    const auto map = map_data(object);
+    if (map.status != Status::ok) return map.status;
+    if (object.cid() != layout_.map.map_cid ||
+        !object.mutable_instance(layout_.canonical_tag_mask)) return Status::immutable;
+    const auto& [array, used, expected] = map.value;
+    size_t count = 0;
+    std::optional<size_t> slot;
+    for (size_t i = 0; i < used; i += 2) {
+        const auto entry = element(array, i);
+        if (entry.status == Status::invalid_object) return Status::invalid_object;
+        if (entry.value.tagged() == array.storage.tagged()) continue;
+        if (++count > expected || element(array, i + 1).status == Status::invalid_object)
+            return Status::invalid_object;
+        if (!matches(entry.value, key)) continue;
+        if (slot) return Status::invalid_object;
+        slot = i + 1;
+    }
+    if (count != expected) return Status::invalid_object;
+    return slot ? store_smi(array, *slot, value) : Status::not_found;
 }
 
 }  // namespace puredart::vm

@@ -13,6 +13,7 @@ struct InstanceField {
     std::string_view name;
     uint32_t offset;
     FieldStorage storage;
+    bool writable{};  // Proven mutable instance field in the snapshot metadata.
 };
 
 struct ClassFields {
@@ -24,14 +25,16 @@ struct ClassFields {
 };
 
 struct FieldMetadata {
-    static constexpr uint32_t kVersion = 1;
+    static constexpr uint32_t kVersion = 2;
 
     uint32_t version;
     const ClassFields* classes;  // Sorted by strictly increasing CID.
     size_t class_count;
+    uint32_t canonical_tag_mask{};
 };
 
 using FieldValue = std::variant<Object, int64_t, double>;
+using ScalarFieldValue = std::variant<int64_t, double>;
 
 // A borrowed view of exact-APK instance layout data. Keep the tables immutable
 // and alive while the reader is in use.
@@ -45,8 +48,15 @@ public:
     std::optional<FieldValue> read(const Object&, uint32_t declaring_cid,
                                    uint32_t offset) const noexcept;
 
+    bool write_scalar(const Object&, std::string_view name, ScalarFieldValue value) const noexcept;
+    bool write_scalar(const Object&, uint32_t declaring_cid, uint32_t offset,
+                      ScalarFieldValue value) const noexcept;
+
 private:
     explicit FieldReader(FieldMetadata metadata) : metadata_(metadata) {}
+    const InstanceField* find(const Object&, std::string_view name) const noexcept;
+    const InstanceField* find(const Object&, uint32_t declaring_cid, uint32_t offset) const noexcept;
+    bool store(const Object&, const InstanceField&, ScalarFieldValue) const noexcept;
     std::optional<FieldValue> load(const Object&, const InstanceField&) const noexcept;
 
     FieldMetadata metadata_;

@@ -122,6 +122,40 @@ target, shim, callback, or trampoline, and to prevent new calls until removal
 completes. Never unhook from a callback. The adapter's trampoline pointer must
 not be called directly from C++.
 
+### Normal-return hooks
+
+Set `hook_return(address, callback)` at a verified AOT epilogue's plain ARM64
+`ret x30` (`0xd65f03c0`). The address is the return instruction. Register each
+return site whose result you need. Select the sites from the exact target's
+disassembly so the callback runs after the callee has restored its frame.
+
+```cpp
+puredart::hook_return(base + return_rva, [](puredart::PostHookContext& result) {
+    // This function returns a tagged Smi. Replace 1 with 2.
+    if (result.result() == 2) result.set_result(4);
+});
+```
+
+`result()` and `set_result()` use raw x0 register bits for integer or tagged Dart
+results. Use `vm::Object` with the callback's heap register when interpreting a
+tagged result. For replacement, the value must follow the callee's return
+representation and belong to the same isolate when it is a heap reference.
+A tagged reference is borrowed for the callback. Entering Dart or triggering
+a Dart safepoint from the callback is outside this contract.
+
+The entry callback runs before the callee. Post runs only when execution reaches
+a registered return instruction. Skipped calls and exception unwinding bypass
+those sites. A returned `Future` is itself the return value. Its completion runs
+elsewhere. The post hook keeps the original link register and leaves the stack
+unchanged during the callee's execution, including GC and nested calls. Post
+hooks use the same slot limit and `unhook(return_address)` lifetime rules as
+entry hooks. Inlined calls have no separate return site.
+
+The ARM64 device tests exercised the shim on Android 15 with 16 KiB pages.
+A separate Dart 3.11 AOT program in a 16 KiB ARM64 Linux QEMU guest checked
+recursive returns, return-value replacement, a tagged object result,
+exception unwinding, and GC during the original Dart function.
+
 ## Reading Dart values
 
 `vm::Object` reads Smi, boxed integers, bool, double, and one/two-byte strings.
@@ -191,7 +225,30 @@ semantics of this API.
 Results distinguish Dart null, unsupported CIDs, invalid objects, missing keys
 and out-of-range indexes. Returned objects are borrowed callback-scoped views.
 The reader never invokes Dart getters, custom `hashCode` or equality. Typed
-data, custom collection classes and writes require separate handling.
+data and custom collection classes require their own layout support.
+
+## Writing Dart scalar values
+
+Use exact-target layout metadata with mutability and the canonical-object
+tag mask. Regenerate layouts using the current Blutter exporter to enable
+writes. The field writer checks that snapshot metadata identifies a mutable
+instance field and accepts the field's recorded scalar representation.
+`FieldReader::write_scalar()` writes unboxed integers or doubles, or replaces
+an existing compressed Smi with an in-range Smi. Select by name or by declaring
+CID and offset as with reads. Check that the relevant optimized code still
+loads the slot.
+
+`CollectionReader::list_set_smi()` replaces an existing Smi in a fixed-length
+mutable or growable List. `map_replace_smi()` updates the existing Smi value
+for a supported key in a mutable compact Map, preserving its key, order, and
+hash-table state. Both check logical bounds and the backing array. Immutable
+and canonical objects reject writes.
+
+Use a current memory map while operating synchronously on an isolate's
+borrowed objects. These operations store immediate values in writable
+memory and preserve the Dart type of compressed slots. Heap-reference stores
+require the VM's write barrier and type checks. Map insertion/deletion and
+List resizing require the corresponding Dart operations.
 
 ## Metadata options
 

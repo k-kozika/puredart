@@ -74,7 +74,9 @@ void write_puredart_layout(const std::vector<DartClass*>& app_classes, const std
             if (count++ == 0) out << "inline constexpr vm::InstanceField fields_" << cid << "[] = {\n";
             out << "    {";
             layout_name(out, field->Name());
-            out << ", " << offset << ", vm::FieldStorage::" << kind << "},\n";
+            const bool writable = field->Ptr() != nullptr && !field->IsFinal() && !field->IsConst();
+            out << ", " << offset << ", vm::FieldStorage::" << kind
+                << ", " << (writable ? "true" : "false") << "},\n";
             end = offset + (std::string_view(kind) == "compressed_tagged" ? 4u : 8u);
         }
         if (count) out << "};\n";
@@ -94,11 +96,12 @@ void write_puredart_layout(const std::vector<DartClass*>& app_classes, const std
         }
         out << "};\n";
     }
-    out << "inline constexpr vm::FieldMetadata field_metadata{vm::FieldMetadata::kVersion, "
-        << (classes.empty() ? "nullptr" : "classes") << ", " << classes.size() << "};\n";
+    out << "inline constexpr vm::FieldMetadata field_metadata{2, "
+        << (classes.empty() ? "nullptr" : "classes") << ", " << classes.size()
+        << ", " << dart::UntaggedObject::CanonicalBit::mask_in_place() << "};\n";
 #ifndef OLD_MAP_SET_NAME
     out << "inline constexpr vm::CollectionLayout collection_layout{\n"
-           "    vm::CollectionLayout::kVersion, " << dart::kNullCid << ",\n    {"
+           "    2, " << dart::kNullCid << ",\n    {"
         << dart::kArrayCid << ", " << dart::kImmutableArrayCid << ", "
         << dart::kGrowableObjectArrayCid << ", " << dart::Array::length_offset() << ", "
         << dart::Array::data_offset() << ", " << dart::GrowableObjectArray::length_offset()

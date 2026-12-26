@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -17,6 +18,9 @@ struct Output {
     uintptr_t dart_sp;
 };
 extern "C" void test_dart_target();
+extern "C" void test_dart_return();
+extern "C" void test_recursive_target();
+extern "C" void test_recursive_return();
 extern "C" void test_call_dart(Output*, uintptr_t, uintptr_t, double);
 extern "C" void test_call_dart_at(Output*, uintptr_t, uintptr_t, uintptr_t, double);
 void registers(const Output& output) {
@@ -60,6 +64,47 @@ int main() {
            "install callback removal test");
     test_call_dart(&output, 2, 3, 1.5);
     expect(unhook(target), "remove outside callback");
+
+    const auto return_site = reinterpret_cast<uintptr_t>(&test_dart_return);
+    expect(!hook_return(target, [](PostHookContext&) {}), "reject non-RET site");
+    size_t post_calls = 0;
+    expect(hook_return(return_site, [&](PostHookContext& c) {
+        ++post_calls;
+        expect(c.result() == 11 && c.fp_result<double>() == 1.5, "actual x0 and d0 results");
+        expect(c.heap_register() == 0x2828, "post callback sees Dart heap register");
+        c.set_result(21);
+        c.set_fp_result(4.25);
+    }), "install at exact RET");
+    expect(hook(target, [](HookContext& c) { c.set_arg(0, 8); }), "before plus post");
+    test_call_dart(&output, 2, 3, 1.5);
+    expect(output.result == 21 && output.fp == 4.25 && post_calls == 1, "post replaces return");
+    registers(output);
+    expect(unhook(target), "remove combined before hook");
+    expect(hook(target, [](HookContext& c) { c.set_return(42); }), "before skip with post installed");
+    test_call_dart(&output, 2, 3, 1.5);
+    expect(output.result == 42 && post_calls == 1, "skip does not run post");
+    expect(unhook(target) && unhook(return_site), "remove skip and post");
+
+    expect(hook_return(return_site, [](PostHookContext& c) {
+        c.set_result(99);
+        throw std::runtime_error("post callback");
+    }), "install throwing post callback");
+    test_call_dart(&output, 2, 3, 1.5);
+    expect(output.result == 5, "throwing callback preserves original result");
+    registers(output);
+    expect(unhook(return_site), "remove throwing post");
+
+    const auto recursive = reinterpret_cast<uintptr_t>(&test_recursive_target);
+    const auto recursive_return = reinterpret_cast<uintptr_t>(&test_recursive_return);
+    post_calls = 0;
+    expect(hook_return(recursive_return, [&](PostHookContext& c) {
+        expect(c.result() == post_calls, "recursive return order");
+        ++post_calls;
+    }), "install recursive post");
+    test_call_dart_at(&output, 6, 0, recursive, 1.5);
+    expect(post_calls == 7 && output.result == 6, "one post for each recursive return");
+    registers(output);
+    expect(unhook(recursive_return), "remove recursive post");
 
     constexpr size_t kStride = 32;
     const size_t capacity = hook_capacity();

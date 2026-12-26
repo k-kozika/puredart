@@ -38,7 +38,7 @@ int main() {
     using Status = CollectionStatus;
     CollectionLayout layout{CollectionLayout::kVersion, 40,
                              {41, 42, 43, 8, 16, 8, 12},
-                             {44, 45, 8, 12, 16}};
+                             {44, 45, 8, 12, 16}, 2};
     const auto reader = CollectionReader::create(layout);
     check(reader.has_value(), "valid standalone layout");
     Fixture fixed, immutable, growable, map, pairs, null_value, boolean, unknown;
@@ -78,6 +78,12 @@ int main() {
           "nested list");
     check(reader->list_length(object(null_value)).status == Status::null_value, "null list");
     check(reader->list_length(object(unknown)).status == Status::unsupported_cid, "unknown list CID");
+    check(reader->list_set_smi(object(growable), 0, -21) == Status::ok &&
+              reader->list_at(object(fixed), 0).value.integer() == -21, "replace backing Smi");
+    check(reader->list_set_smi(object(immutable), 0, 0) == Status::immutable &&
+              reader->list_set_smi(object(fixed), 1, 0) == Status::incompatible_value &&
+              reader->list_set_smi(object(growable), 2, 0) == Status::out_of_range,
+          "reject immutable, reference and out-of-range slots");
     growable.write(8, uint32_t{8});
     check(reader->list_length(object(growable)).status == Status::invalid_object,
           "logical length must be in capacity");
@@ -109,12 +115,22 @@ int main() {
           "null map value distinguished from absent key");
     check(reader->map_find(object(map), MapKey{false}).status == Status::not_found, "missing key");
 
+    check(reader->map_replace_smi(object(map), MapKey{}, 38) == Status::ok &&
+              reader->map_find(object(map), MapKey{}).value.integer() == 38,
+          "replace value with a Smi while keeping the null key");
+    check(reader->map_replace_smi(object(map), MapKey{false}, 0) == Status::not_found &&
+              reader->map_replace_smi(object(map), MapKey{int64_t{1}}, 0) ==
+                  Status::incompatible_value,
+          "reject new map key and existing reference");
     map.cid(45);
     check(reader->map_entries(object(map)).status == Status::invalid_object,
           "const map cannot contain deletions");
     map.write(12, uint32_t{4});
     map.write(16, uint32_t{0});
     check(reader->map_entries(object(map)).value.size() == 1, "const compact map");
+
+    check(reader->map_replace_smi(object(map), MapKey{int64_t{1}}, 0) == Status::immutable,
+          "reject const map");
 
     map.cid(44);
     map.write(12, uint32_t{6});

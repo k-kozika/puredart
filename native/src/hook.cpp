@@ -159,6 +159,8 @@ bool redirect_all(const std::vector<Redirect>& redirects, std::vector<Handle>* h
                 !code_range(redirect.replacement, 4, &replacement_protection)) return false;
             uintptr_t site = redirect.entry;
             uint32_t first = *reinterpret_cast<const uint32_t*>(site);
+            if (redirect.expected_instruction && first != redirect.expected_instruction)
+                return false;
             if (first == kBtiC || first == 0xd503249f || first == 0xd50324df) {
                 site += 4;
                 if (!code_range(site, 4, &protection)) return false;

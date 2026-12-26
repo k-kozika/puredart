@@ -115,7 +115,8 @@ puredart_dispatch_hook(size_t slot, HookContext* context) noexcept {
     if (context != nullptr) detail::dispatch_hook(slot, *context);
 }
 
-bool hook(uintptr_t address, HookCallback callback, void** original) noexcept {
+static bool hook_impl(uintptr_t address, HookCallback callback, void** original,
+                      bool return_site) noexcept {
 #if defined(__ANDROID__) && defined(__aarch64__)
     if (original) *original = nullptr;
     if (address == 0 || !callback || !install()) return false;
@@ -143,7 +144,8 @@ bool hook(uintptr_t address, HookCallback callback, void** original) noexcept {
     try {
         redirected = purenative::redirect_all(
             {{address, reinterpret_cast<uintptr_t>(proxies[slot]),
-              &puredart_hook_originals[slot], true, 15}}, &handles);
+              return_site ? nullptr : &puredart_hook_originals[slot], true, 15,
+              return_site ? purenative::kRet : 0}}, &handles);
     } catch (...) {
         // Vector preparation can fail before entering the noexcept engine.
     }
@@ -163,6 +165,35 @@ bool hook(uintptr_t address, HookCallback callback, void** original) noexcept {
     if (original != nullptr) *original = nullptr;
     return false;
 #endif
+}
+
+bool hook(uintptr_t address, HookCallback callback, void** original) noexcept {
+    return hook_impl(address, std::move(callback), original, false);
+}
+
+struct PostHookAccess {
+    static void invoke(const PostHookCallback& callback, HookContext& registers) {
+        // Restore the original caller directly even if the callback throws.
+        registers.return_overridden = 1;
+        PostHookContext context;
+        context.result_ = registers.x[0];
+        context.heap_ = registers.heap_register();
+        std::memcpy(context.fp_, registers.q[0], sizeof(context.fp_));
+        callback(context);
+        registers.x[0] = context.result_;
+        std::memcpy(registers.q[0], context.fp_, sizeof(context.fp_));
+    }
+};
+
+bool hook_return(uintptr_t return_site, PostHookCallback callback) noexcept {
+    if (!callback) return false;
+    try {
+        return hook_impl(return_site, [callback = std::move(callback)](HookContext& registers) {
+            PostHookAccess::invoke(callback, registers);
+        }, nullptr, true);
+    } catch (...) {
+        return false;
+    }
 }
 
 bool unhook(uintptr_t address) noexcept {
