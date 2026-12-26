@@ -171,6 +171,15 @@ The scanner expects little-endian ARM64 ELF and the computed-goto interpreter.
 Optimizations that separate table address materialization from the dispatch block
 or change the Ret sequence can require additional patterns.
 
+For HBC 96, the Hermes `0.17.0` Android ARM64 release produced the same
+dispatch and Ret diagnostic after removal of the section headers. For HBC 97,
+the pinned Android ARM64 VM built with NDK 27.1.12297006 produced matching
+diagnostics from stripped and sectionless copies. The detected table address
+and Ret slot matched the table symbol and relocation in the unstripped build.
+The stripped HBC 97 library ran the original fixture through JSI on Android 15
+with 16 KiB pages. These checks cover diagnostic scanning and baseline VM
+execution.
+
 ### Observing arguments at return
 
 For a profile with a verified `arguments` layout, opt in to primitive snapshots
@@ -215,6 +224,9 @@ is carried into the generated profile for runtime identity checks. Profile
 generation uses no symbol, debug information, or Build ID catalog. Compiler
 and VM changes that alter a reviewed instruction sequence are rejected.
 HBC 96/97 and other HBC 98/99 code shapes can still use the diagnostic scan.
+For example, the HBC 99 Android debug build `260318099.0.5` matched the
+diagnostic scan. Complete generation rejected it because it could not verify
+the IP register at Ret handler entry, and produced neither output file.
 
 The ARM64 runtime harness was exercised against the generated profiles with the
 checked-in HBC fixtures, including numeric returns, ASCII string replacement
