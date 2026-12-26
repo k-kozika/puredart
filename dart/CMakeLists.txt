@@ -81,6 +81,10 @@ if(PUREDART_BUILD_TESTS AND NOT ANDROID)
     endif()
     target_link_libraries(puredart_tests PRIVATE puredart::core Threads::Threads)
     add_test(NAME puredart_tests COMMAND puredart_tests)
+    add_executable(puredart_stale_metadata tests/meta_fixture.cpp tests/stale_metadata.cpp)
+    target_compile_definitions(puredart_stale_metadata PRIVATE PURE_TEST_STALE_METADATA)
+    target_link_libraries(puredart_stale_metadata PRIVATE puredart::core)
+    add_test(NAME puredart_stale_metadata COMMAND puredart_stale_metadata)
 
     add_test(NAME puredart_consumer_builds
         COMMAND ${CMAKE_COMMAND}

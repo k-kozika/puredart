@@ -11,7 +11,7 @@ import pathlib
 import re
 import sys
 
-from profile_fields import PROFILE_FIELDS
+from profile_fields import PROFILE_FIELDS, validate_profile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -103,6 +103,7 @@ def extract(path, version, llvm):
         "module_runtime_offset": module_runtime,
         "pointer_key_offset": key_offset,
     }
+    validate_profile(result)
     return result, dis
 
 

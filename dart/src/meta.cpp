@@ -81,12 +81,14 @@ uint32_t hash_name(std::string_view name) noexcept {
 
 std::string_view string_at(uint32_t offset) noexcept {
     const Bundle& bundle = puredart_bundle();
+    if (bundle.abi_version != PUREDART_META_VERSION) return {};
     if (!valid_string_offset(bundle, offset)) return {};
     return bundle.strings + offset;
 }
 
 uintptr_t resolve(std::string_view name) noexcept {
     const Bundle& bundle = puredart_bundle();
+    if (bundle.abi_version != PUREDART_META_VERSION) return 0;
     if (bundle.symbol_count == 0 || bundle.symbols == nullptr) return 0;
     const uint32_t wanted = hash_name(name);
     const Symbol* first = bundle.symbols;
@@ -102,6 +104,7 @@ uintptr_t resolve(std::string_view name) noexcept {
 uintptr_t constant(std::string_view cls, std::string_view field,
                    std::string_view value) noexcept {
     const Bundle& bundle = puredart_bundle();
+    if (bundle.abi_version != PUREDART_META_VERSION) return 0;
     if (bundle.constants == nullptr || bundle.constants_by_key == nullptr) return 0;
     const uint32_t wanted = hash_constant_key(cls, field, value);
     const LookupIndex* first = bundle.constants_by_key;
@@ -123,6 +126,7 @@ uintptr_t constant(std::string_view cls, std::string_view field,
 
 const ClassInfo* class_of(std::string_view name) noexcept {
     const Bundle& bundle = puredart_bundle();
+    if (bundle.abi_version != PUREDART_META_VERSION) return nullptr;
     if (bundle.classes == nullptr || bundle.classes_by_name == nullptr) return nullptr;
     const uint32_t wanted = hash_name(name);
     const LookupIndex* first = bundle.classes_by_name;
@@ -140,6 +144,7 @@ const ClassInfo* class_of(std::string_view name) noexcept {
 
 const ClassInfo* class_by_id(uint32_t cid) noexcept {
     const Bundle& bundle = puredart_bundle();
+    if (bundle.abi_version != PUREDART_META_VERSION) return nullptr;
     if (bundle.classes == nullptr) return nullptr;
     const ClassInfo* first = bundle.classes;
     const ClassInfo* last = first + bundle.class_count;
@@ -149,7 +154,9 @@ const ClassInfo* class_by_id(uint32_t cid) noexcept {
 }
 
 bool validate(const Bundle& b) noexcept {
-    if (b.abi_version != PUREDART_META_VERSION || b.strings == nullptr ||
+    if (b.abi_version != PUREDART_META_VERSION)
+        return validation_failure("metadata ABI mismatch; regenerate with bundled Blutter");
+    if (b.strings == nullptr ||
         b.strings_size == 0 || b.strings[b.strings_size - 1] != '\0') {
         return validation_failure("header or string pool");
     }

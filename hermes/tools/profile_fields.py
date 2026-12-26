@@ -24,3 +24,42 @@ PROFILE_FIELDS = (
     "module_runtime_offset",
     "pointer_key_offset",
 )
+
+
+def validate_profile(profile):
+    """Check the serialized RuntimeProfile contract before writing any files."""
+    if not isinstance(profile, dict):
+        raise ValueError("expected a profile object")
+    errors = []
+    for key in PROFILE_FIELDS:
+        if key not in profile:
+            errors.append(f"{key}: missing")
+            continue
+        value = profile[key]
+        if key == "build_id":
+            if not (isinstance(value, str) and value and len(value) % 2 == 0
+                    and all(c in "0123456789abcdef" for c in value)):
+                errors.append(f"{key}: expected nonempty lowercase hexadecimal bytes")
+        elif key in ("factory_sret", "lazy_has_runtime"):
+            if type(value) is not bool:
+                errors.append(f"{key}: expected boolean")
+        elif type(value) is not int:
+            errors.append(f"{key}: expected integer")
+        elif key == "hbc_version":
+            if value not in (96, 97, 98, 99):
+                errors.append(f"{key}: unsupported version")
+        elif key.endswith("_register"):
+            if not 0 <= value <= 30:
+                errors.append(f"{key}: invalid general-purpose register")
+        elif key == "closure_offset":
+            if not -(1 << 31) <= value < (1 << 31):
+                errors.append(f"{key}: outside int32 range")
+        elif key.endswith("_rva"):
+            if not 0 < value < (1 << 64) or value % 4:
+                errors.append(f"{key}: expected nonzero aligned ARM64 address")
+        elif not 0 <= value < (1 << 32):
+            errors.append(f"{key}: outside uint32 range")
+        elif key.endswith("_instruction") and not value:
+            errors.append(f"{key}: missing instruction")
+    if errors:
+        raise ValueError("invalid RuntimeProfile:\n" + "\n".join(errors))

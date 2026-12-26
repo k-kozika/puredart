@@ -91,7 +91,9 @@ bool MemoryMap::mapped(uintptr_t address, size_t length) const noexcept {
 
 uint32_t class_id(uintptr_t address, const MemoryMap& map) noexcept {
     if (!map.mapped(address, sizeof(uint32_t))) return 0;
-    const auto& layout = meta::puredart_bundle().layout;
+    const auto& bundle = meta::puredart_bundle();
+    if (bundle.abi_version != PUREDART_META_VERSION) return 0;
+    const auto& layout = bundle.layout;
     const uint32_t tags = *reinterpret_cast<const uint32_t*>(address);
     return (tags >> layout.class_id_tag_pos) & layout.class_id_tag_mask;
 }
@@ -124,7 +126,9 @@ bool Object::valid() const noexcept {
 }
 
 uint32_t Object::cid() const noexcept {
-    return is_smi() ? meta::puredart_bundle().layout.smi_cid : class_id(address(), memory());
+    if (!is_smi()) return class_id(address(), memory());
+    const auto& bundle = meta::puredart_bundle();
+    return bundle.abi_version == PUREDART_META_VERSION ? bundle.layout.smi_cid : 0;
 }
 
 const meta::ClassInfo* Object::class_info() const noexcept {
@@ -140,7 +144,9 @@ std::optional<uintptr_t> Object::raw_field(uint32_t offset) const noexcept {
 std::optional<int64_t> Object::integer() const noexcept {
     if (!valid()) return std::nullopt;
     if (is_smi()) return as_smi();
-    const auto& layout = meta::puredart_bundle().layout;
+    const auto& bundle = meta::puredart_bundle();
+    if (bundle.abi_version != PUREDART_META_VERSION) return std::nullopt;
+    const auto& layout = bundle.layout;
     if (cid() != layout.mint_cid ||
         !memory().mapped(address() + layout.instance_size, sizeof(int64_t))) {
         return std::nullopt;
@@ -149,7 +155,9 @@ std::optional<int64_t> Object::integer() const noexcept {
 }
 
 std::optional<bool> Object::boolean() const noexcept {
-    const auto& layout = meta::puredart_bundle().layout;
+    const auto& bundle = meta::puredart_bundle();
+    if (bundle.abi_version != PUREDART_META_VERSION) return std::nullopt;
+    const auto& layout = bundle.layout;
     if (!valid() || cid() != layout.bool_cid ||
         !memory().mapped(address() + layout.instance_size, sizeof(uint8_t))) {
         return std::nullopt;
@@ -159,7 +167,9 @@ std::optional<bool> Object::boolean() const noexcept {
 
 std::optional<double> Object::number() const noexcept {
     if (const auto integer_value = integer()) return static_cast<double>(*integer_value);
-    const auto& layout = meta::puredart_bundle().layout;
+    const auto& bundle = meta::puredart_bundle();
+    if (bundle.abi_version != PUREDART_META_VERSION) return std::nullopt;
+    const auto& layout = bundle.layout;
     if (!valid() || cid() != layout.double_cid ||
         !memory().mapped(address() + layout.instance_size, sizeof(double))) {
         return std::nullopt;
@@ -169,7 +179,9 @@ std::optional<double> Object::number() const noexcept {
 
 std::optional<std::string> Object::string() const {
     if (!valid()) return std::nullopt;
-    const auto& layout = meta::puredart_bundle().layout;
+    const auto& bundle = meta::puredart_bundle();
+    if (bundle.abi_version != PUREDART_META_VERSION) return std::nullopt;
+    const auto& layout = bundle.layout;
     const bool one_byte = cid() == layout.one_byte_string_cid;
     if (!one_byte && cid() != layout.two_byte_string_cid) return std::nullopt;
     const auto length_value = raw_field(layout.string_length_offset);

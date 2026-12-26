@@ -50,6 +50,25 @@ available; the root project defaults it to on.
 Python entry points use the root `pyproject.toml` and `uv.lock`. Workflow groups
 and additional host dependencies are described in the [tools guide](../tools/README.md).
 
+### Metadata compatibility tests
+
+The Dart host suite links a fixture with an older ABI tag. Even before
+installation, metadata lookups return their usual missing-value result and
+VM readers reject layout-dependent values on a version mismatch. Immediate
+Smi arithmetic still works. The raw bundle accessor exposes the generated data
+unchanged. Call `meta::validate` before consuming raw tables. The ABI remains v5.
+
+When Python 3 is available, Hermes CTest runs
+`python3 hermes/tests/test_profiles.py` from the repository's test sources.
+Both profile extraction and embedding check required fields, scalar types,
+integer ranges, lowercase hexadecimal Build IDs and ARM64 address alignment
+before writing output. Embedding also rejects duplicate JSON keys and repeated
+Build IDs. A validation failure leaves previous output on disk. Check the
+command's exit status before using any existing files.
+
+These checks cover the serialized representation only. They cannot establish
+that an address, offset or calling convention matches a VM build.
+
 ## Combined CMake builds
 
 The repository root adds all three libraries. To use native hooks and the Dart
