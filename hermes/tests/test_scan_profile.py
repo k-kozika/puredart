@@ -1,0 +1,160 @@
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = ROOT / "tools"
+sys.path.insert(0, str(TOOLS))
+from scan_profile import ElfImage, format_pins, scan
+
+
+def fixture_assembly(version, *, tables=1, clobber=False):
+    pin = format_pins()[version]
+    ret = pin["ret_opcode"]
+    count = pin["opcode_count"] + 1
+    lines = []
+    for i in range(tables):
+        table = f"table_{i}"
+        lines.extend(
+            [
+                ".text",
+                f"adrp x24, {table}",
+                f"add x24, x24, :lo12:{table}",
+                "ldrb w8, [x26]",
+                "mov x23, x24",
+                "ldr x8, [x24, x8, lsl #3]",
+                "mov x22, x26",
+                "br x8",
+            ]
+        )
+        handlers = []
+        for slot in range(count):
+            handler = f"handler_{i}_{slot}"
+            handlers.append(handler)
+            lines.append(handler + ":")
+            if slot == ret:
+                lines.extend(
+                    [
+                        "ldrb w8, [x26, #1]",
+                        "mov w8, #5" if clobber else "sub x9, x20, #8",
+                        "ldp x27, x22, [x20, #-32]",
+                        "ldr x23, [x20, w8, uxtw #3]",
+                    ]
+                )
+            lines.append("ret")
+        lines.extend(['.section .data.rel.ro,"aw",%progbits', ".balign 8", table + ":"])
+        lines.extend(f".xword {handler}" for handler in handlers)
+    return "\n".join(lines) + "\n"
+
+
+@unittest.skipUnless(
+    all(shutil.which(tool) for tool in ("clang", "ld.lld", "llvm-strip")),
+    "requires clang, ld.lld and llvm-strip",
+)
+class StrippedElfTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name)
+
+    def build(self, version, *, packed="none", page_size=4096, **options):
+        source = self.work / "fixture.S"
+        source.write_text(fixture_assembly(version, **options))
+        debug = self.work / "debug.so"
+        stripped = self.work / "stripped.so"
+        subprocess.run(
+            [
+                "clang",
+                "--target=aarch64-linux-android24",
+                "-fuse-ld=lld",
+                "-nostdlib",
+                "-shared",
+                "-g",
+                f"-Wl,--build-id,--pack-dyn-relocs={packed},-z,max-page-size={page_size}",
+                str(source),
+                "-o",
+                str(debug),
+            ],
+            check=True,
+        )
+        subprocess.run(["llvm-strip", "--strip-all", "-o", stripped, debug], check=True)
+        with ElfImage(stripped, read_symbols=False) as image:
+            self.assertIsNone(image.elf.get_section_by_name(".symtab"))
+            self.assertIsNone(image.elf.get_section_by_name(".debug_info"))
+        return debug, stripped
+
+    def test_addresses_match_unstripped_symbols(self):
+        for version in format_pins():
+            for packed, page_size in [
+                ("none", 4096),
+                ("relr", 16384),
+                ("android", 4096),
+                ("android+relr", 16384),
+            ]:
+                with self.subTest(version=version, packed=packed):
+                    debug, stripped = self.build(
+                        version, packed=packed, page_size=page_size
+                    )
+                    report = scan(stripped, version)
+                    self.assertEqual(report["status"], "candidate")
+                    [candidate] = report["candidates"]
+                    with ElfImage(debug) as oracle:
+                        table = oracle.symbol("table_0")
+                        ret = oracle.symbol(
+                            f"handler_0_{format_pins()[version]['ret_opcode']}"
+                        )
+                        self.assertEqual(report["build_id"], oracle.build_id)
+                        self.assertEqual(candidate["dispatch_table_rva"], table)
+                        self.assertEqual(candidate["ret_handler_rva"], ret)
+                    [ret_load] = candidate["ret_load_candidates"]
+                    self.assertEqual(ret_load["ip_register_at_load"], 26)
+                    self.assertEqual(ret_load["frame_register_at_load"], 20)
+                    self.assertEqual(ret_load["value_register"], 23)
+
+    def test_ambiguous_tables(self):
+        _, stripped = self.build(99, tables=2)
+        report = scan(stripped, 99)
+        self.assertEqual(report["status"], "ambiguous")
+        self.assertEqual(len(report["candidates"]), 2)
+
+    def test_ret_operand_clobber(self):
+        _, stripped = self.build(99, clobber=True)
+        report = scan(stripped, 99)
+        self.assertEqual(report["status"], "unresolved")
+        [candidate] = report["candidates"]
+        self.assertEqual(candidate["ret_status"], "unsupported instruction sequence")
+
+    def test_wrong_version(self):
+        _, stripped = self.build(99)
+        report = scan(stripped, 98)
+        self.assertEqual(report["status"], "unresolved")
+        self.assertFalse(report["candidates"])
+        self.assertIn("expected table length", report["rejected_tables"][0]["reason"])
+
+    def test_apk_cli_is_read_only(self):
+        _, stripped = self.build(99)
+        apk = self.work / "fixture.apk"
+        hbc = ROOT / "tests/fixtures/v99.hbc"
+        with ZipFile(apk, "w") as zip_file:
+            zip_file.write(stripped, "lib/arm64-v8a/libhermesvm.so")
+            zip_file.write(hbc, "assets/index.android.bundle")
+        before = apk.read_bytes()
+        result = subprocess.run(
+            [sys.executable, TOOLS / "scan_profile.py", apk],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        report = json.loads(result.stdout)
+        self.assertEqual(report["status"], "candidate")
+        self.assertEqual(report["hbc_version"], 99)
+        self.assertEqual(apk.read_bytes(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

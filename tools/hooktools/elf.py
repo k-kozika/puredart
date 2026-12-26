@@ -8,15 +8,18 @@ from elftools.elf.elffile import ELFFile
 
 
 class ElfImage:
-    def __init__(self, path):
+    def __init__(self, path, *, read_symbols=True):
         self.path = pathlib.Path(path)
         self._file = self.path.open("rb")
         try:
             self.elf = ELFFile(self._file)
-            table = self.elf.get_section_by_name(
-                ".symtab"
-            ) or self.elf.get_section_by_name(".dynsym")
-            self.symbols = list(table.iter_symbols()) if table else []
+            self.symbols = []
+            if read_symbols:
+                table = self.elf.get_section_by_name(
+                    ".symtab"
+                ) or self.elf.get_section_by_name(".dynsym")
+                if table:
+                    self.symbols = list(table.iter_symbols())
         except BaseException:
             self._file.close()
             raise

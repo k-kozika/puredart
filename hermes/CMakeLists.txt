@@ -31,6 +31,12 @@ if(PUREHERMES_BUILD_TESTS AND NOT ANDROID)
     if(Python3_Interpreter_FOUND)
         add_test(NAME purehermes_profiles COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_profiles.py)
+        execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import elftools"
+            RESULT_VARIABLE PUREHERMES_ELFTOOLS_RESULT ERROR_QUIET)
+        if(PUREHERMES_ELFTOOLS_RESULT EQUAL 0)
+            add_test(NAME purehermes_scan_profile COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_scan_profile.py)
+        endif()
     endif()
     add_executable(purehermes_tests tests/tests.cpp)
     target_link_libraries(purehermes_tests PRIVATE purehermes::core)

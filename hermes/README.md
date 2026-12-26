@@ -114,7 +114,7 @@ Python opcode modules. Meta's MIT notice is in `third_party/HERMES-LICENSE`.
 The normal build is offline and uses the checked-in C++ tables.
 
 The four official commits are locked only in `src/formats.lock.json`, together
-with the repository and Ret opcode. No per-file checksums are stored. Sources,
+with the repository, Ret opcode, and opcode count. No per-file checksums are stored. Sources,
 compilers and VMs are cached under `build/hermes-toolchains/<HBC>/<commit>/`.
 Version differences include function field widths,
 overflow-header offsets, frame layouts, byte-string versus undefined literal
@@ -138,6 +138,44 @@ are not automatically trusted. Explicit profiles can be supplied to
 
 ```sh
 uv run --locked python hermes/tools/generate_profiles.py hermes/profiles hermes/src/profiles.inc
+```
+
+### Inspect a stripped VM
+
+Use the scanner with an APK containing `assets/index.android.bundle` and one
+of `lib/arm64-v8a/libhermes.so` or `lib/arm64-v8a/libhermesvm.so`.
+The HBC header selects the opcode layout. For a standalone ELF, pass its HBC
+bundle with `--hbc`, or specify the known bytecode version with `--version`.
+
+```sh
+uv run --locked python hermes/tools/scan_profile.py app.apk > scan.json
+uv run --locked python hermes/tools/scan_profile.py libhermesvm.so --hbc index.android.bundle
+```
+
+The scanner reads load segments and RELA, RELR, or Android APS2 RELA
+relocations. It looks for a relocated table of the expected length, an
+`ADR` or adjacent `ADRP` and `ADD` materialization, and an opcode byte load
+followed by an indexed table load feeding `BR`. At the Ret slot it looks for a
+byte load from `[IP,#1]` that feeds an indexed frame load without an
+intervening write to the index. The report
+includes addresses of the matching instructions and the registers at the loads.
+It uses the ELF Build ID as identity and never consults a table of known builds.
+
+A zero exit code means the scanner found one table with one supported Ret
+instruction sequence. With multiple candidates, a missing match, or an
+unsupported input, the command exits nonzero. The JSON report lists any
+detected candidates and fields that still need verification. In particular,
+the frame and IP registers at the load sites require separate verification at
+handler entry. Internal functions, object offsets and ABI details still need
+independent evidence before building a profile for `install(module, profile)`.
+The scanner expects little-endian ARM64 ELF and the computed-goto interpreter.
+Optimizations that separate table address materialization from the dispatch block
+or change the Ret sequence can require additional patterns.
+
+The stripped-ELF fixture tests use the NDK LLVM tools on `PATH`.
+
+```sh
+uv run --locked python hermes/tests/test_scan_profile.py
 ```
 
 ## Reproduce the Android suite
