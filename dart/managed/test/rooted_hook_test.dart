@@ -6,8 +6,8 @@ import '../lib/puredart_managed.dart';
 typedef _Body = Pointer<NativeFunction<RootedBody>>;
 typedef _RunNative = Handle Function(_Body, Handle, Int32, Int32, Bool);
 typedef _Run = Object? Function(_Body, Object?, int, int, bool);
-typedef _InstallNative = Bool Function(Int64, Int64);
-typedef _Install = bool Function(int, int);
+typedef _InstallNative = Bool Function(Int64, Int64, Int64, Int64, Int64, Int64);
+typedef _Install = bool Function(int, int, int, int, int, int);
 typedef _Dispatch = Pointer<NativeFunction<MutationDispatch>>;
 typedef _MutationNative =
     Handle Function(_Dispatch, Int32, IntPtr, Handle, Handle, Handle);
@@ -41,6 +41,18 @@ int rootedHookTarget(int depth, bool fail) {
   if (fail) throw StateError('target exception');
   return count;
 }
+
+@pragma('vm:never-inline')
+double floatingHookTarget(double value) => value * 2.0 + 0.5;
+
+@pragma('vm:never-inline')
+Object taggedHookTarget(bool heap, Object value) => heap ? value : 3;
+
+// Share a call site for both outcomes so AOT cannot specialize the comparison
+// for one constant input to taggedHookTarget.
+@pragma('vm:never-inline')
+bool hasTaggedResult(bool heap, Object value, Object expected) =>
+    identical(taggedHookTarget(heap, value), expected);
 
 void _exercise(String library, String name) {
   final native = DynamicLibrary.open(library);
@@ -111,14 +123,37 @@ void _exercise(String library, String name) {
 }
 
 Future<void> main(List<String> args) async {
-  final [library, start, end] = args;
+  final [library, start, end, fpStart, fpEnd, taggedStart, taggedEnd] = args;
+  final sample = _Root('tagged return');
+  _check(floatingHookTarget(2.0) == 4.5, 'unhooked floating-point result');
+  _check(identical(taggedHookTarget(true, sample), sample), 'unhooked heap result');
   final install = DynamicLibrary.open(
     library,
   ).lookupFunction<_InstallNative, _Install>('install_rooted_hook_test');
   _check(
-    install(int.parse(start, radix: 16), int.parse(end, radix: 16)),
+    install(
+      int.parse(start, radix: 16),
+      int.parse(end, radix: 16),
+      int.parse(fpStart, radix: 16),
+      int.parse(fpEnd, radix: 16),
+      int.parse(taggedStart, radix: 16),
+      int.parse(taggedEnd, radix: 16),
+    ),
     'entry and return hook registration',
   );
+  _check(
+    floatingHookTarget(3.0) == 10.25,
+    'replace unboxed floating-point result',
+  );
+  _check(
+    hasTaggedResult(true, sample, 19),
+    'replace tagged object result',
+  );
+  _check(
+    hasTaggedResult(false, sample, 3),
+    'leave the original Smi result',
+  );
+  print('PASS Dart AOT floating-point and tagged result replacement');
   await Future.wait([
     Isolate.run(() => _exercise(library, 'one')),
     Isolate.run(() => _exercise(library, 'two')),

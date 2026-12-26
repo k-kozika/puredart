@@ -137,9 +137,11 @@ puredart::hook_return(base + return_rva, [](puredart::PostHookContext& result) {
 ```
 
 `result()` and `set_result()` use raw x0 register bits for integer or tagged Dart
-results. Use `vm::Object` with the callback's heap register when interpreting a
-tagged result. For replacement, the value must follow the callee's return
-representation and belong to the same isolate when it is a heap reference.
+results. `fp_result<double>()` and `set_fp_result()` operate on a floating-point
+result in d0. Inspect the generated return sequence to choose the accessor.
+Use `vm::Object` with the callback's heap register when interpreting a tagged
+result. For replacement, the value must follow the callee's return representation
+and belong to the same isolate when it is a heap reference.
 A tagged reference is borrowed for the callback. Entering Dart or triggering
 a Dart safepoint from the callback is outside this contract.
 
@@ -332,8 +334,9 @@ scope identity, recursive and nested calls, GC in the target, skip, and
 exception propagation across isolates. After confirmed return hooks, the
 fixture uses the mutation dispatcher to write a reference and insert and
 remove Map entries on the returned root. It checks the field and Map contents
-after further collections. From that directory, generate the snapshot on an
-ARM64 Dart SDK:
+after further collections. It also replaces an unboxed floating-point result
+and changes a tagged heap-object result to a valid tagged Smi. From that
+directory, generate the snapshot on an ARM64 Dart SDK:
 
 ```sh
 dart compile aot-snapshot --save-debugging-info=rooted_hook_test.debug \
@@ -342,10 +345,11 @@ dart compile aot-snapshot --save-debugging-info=rooted_hook_test.debug \
 
 Build `rooted_hook.cpp`, `bridge.cpp` and `dart/tests/meta_fixture.cpp` into a
 shared library linked to the ARM64 adapter. Run the snapshot with
-`dartaotruntime`, giving it the native library path and the hexadecimal start
-and end file offsets of `rootedHookTarget`. Use the matching DWARF range and
-executable `PT_LOAD` segment to translate the virtual addresses to file
-offsets. The fixture installs the hooks before launching the worker isolates.
+`dartaotruntime`, giving it the native library path followed by the hexadecimal
+start and end file offsets of `rootedHookTarget`, `floatingHookTarget`, and
+`taggedHookTarget`, in that order. Use the matching DWARF ranges and executable
+`PT_LOAD` segment to translate the virtual addresses to file offsets. The
+fixture installs the hooks before launching the worker isolates.
 
 ## Metadata options
 

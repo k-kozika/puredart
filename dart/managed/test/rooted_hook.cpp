@@ -36,6 +36,37 @@ void post(puredart::PostHookContext&) {
     ++observation.returned;
 }
 
+bool install(int64_t start, int64_t end, const puredart::PostHookCallback& after,
+             puredart::HookCallback entry = {}) {
+    if (start < 0 || end <= start || start % 4 || end % 4) return false;
+    FILE* maps = std::fopen("/proc/self/maps", "r");
+    if (!maps) return false;
+    uintptr_t first = 0, last = 0;
+    char line[1024];
+    while (std::fgets(line, sizeof(line), maps)) {
+        if (!std::strstr(line, "/rooted_hook_test.aot")) continue;
+        unsigned long begin = 0, limit = 0, offset = 0;
+        char permissions[8]{};
+        if (std::sscanf(line, "%lx-%lx %7s %lx", &begin, &limit, permissions, &offset) != 4 ||
+            permissions[2] != 'x' || static_cast<uint64_t>(start) < offset ||
+            static_cast<uint64_t>(end) > offset + limit - begin) {
+            continue;
+        }
+        first = begin + start - offset;
+        last = begin + end - offset;
+        break;
+    }
+    std::fclose(maps);
+    if (!first || (entry && !puredart::hook(first, entry))) return false;
+    int sites = 0;
+    for (uintptr_t pc = first; pc < last; pc += 4) {
+        if (*reinterpret_cast<const uint32_t*>(pc) != 0xd65f03c0) continue;
+        if (!puredart::hook_return(pc, after)) return false;
+        ++sites;
+    }
+    return sites > 0;
+}
+
 }  // namespace
 
 extern "C" Handle run_rooted_hook_test(RootedBody body, Handle root, int32_t entered,
@@ -53,33 +84,15 @@ extern "C" Handle run_rooted_hook_test(RootedBody body, Handle root, int32_t ent
     return result;
 }
 
-// The fixture runs from rooted_hook_test.aot. Pass the file offsets obtained
-// from the DWARF range for rootedHookTarget in its matching debug file.
-extern "C" bool install_rooted_hook_test(int64_t start, int64_t end) {
-    FILE* maps = std::fopen("/proc/self/maps", "r");
-    if (!maps) return false;
-    uintptr_t first = 0, last = 0;
-    char line[1024];
-    while (std::fgets(line, sizeof(line), maps)) {
-        if (!std::strstr(line, "/rooted_hook_test.aot")) continue;
-        unsigned long begin = 0, limit = 0, offset = 0;
-        char permissions[8]{};
-        if (std::sscanf(line, "%lx-%lx %7s %lx", &begin, &limit, permissions, &offset) != 4 ||
-            permissions[2] != 'x' || start < 0 || end <= start ||
-            static_cast<uint64_t>(start) < offset || static_cast<uint64_t>(end) > offset + limit - begin) {
-            continue;
-        }
-        first = begin + start - offset;
-        last = begin + end - offset;
-        break;
-    }
-    std::fclose(maps);
-    if (!first || !puredart::hook(first, before)) return false;
-    int sites = 0;
-    for (uintptr_t pc = first; pc < last; pc += 4) {
-        if (*reinterpret_cast<const uint32_t*>(pc) != 0xd65f03c0) continue;
-        if (!puredart::hook_return(pc, post)) return false;
-        ++sites;
-    }
-    return sites > 0;
+// Each pair describes a function range in the matching rooted_hook_test.aot.
+extern "C" bool install_rooted_hook_test(int64_t start, int64_t end,
+                                         int64_t fp_start, int64_t fp_end,
+                                         int64_t tagged_start, int64_t tagged_end) {
+    return install(start, end, post, before) &&
+        install(fp_start, fp_end, [](puredart::PostHookContext& ctx) {
+            if (ctx.fp_result<double>() == 6.5) ctx.set_fp_result(10.25);
+        }) &&
+        install(tagged_start, tagged_end, [](puredart::PostHookContext& ctx) {
+            if (ctx.result() & 1) ctx.set_result(19u << 1);  // Tagged Smi 19.
+        });
 }
