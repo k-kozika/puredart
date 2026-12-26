@@ -78,7 +78,7 @@ std::optional<NamedPropertyDescriptor> own_descriptor(Runtime& runtime, JSObject
     if (!flags.isValid() || flags.accessor || flags.indexed || flags.internalSetter ||
         flags.hostObject || flags.proxyObject || flags.flagsTransition)
         return std::nullopt;
-#if PUREHERMES_ADAPTER_HBC_VERSION >= 99
+#if PUREHERMES_ADAPTER_HBC_VERSION >= 98
     if (flags.privateName) return std::nullopt;
 #endif
     return *descriptor;
@@ -100,7 +100,7 @@ bool can_store_without_allocation(HermesValue value) {
     if (!value.isPointer()) return false;
 #endif
     return !value.isNumber();
-#elif PUREHERMES_ADAPTER_HBC_VERSION >= 99
+#elif PUREHERMES_ADAPTER_HBC_VERSION >= 98
     return !value.isNumber() || SmallHermesValue::canInlineDouble(value.getNumber());
 #else
     (void)value;

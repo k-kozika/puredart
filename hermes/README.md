@@ -268,14 +268,14 @@ uv run --locked python hermes/tests/test_scan_profile.py
 
 ## Before, skip and own properties in an embedded Hermes VM
 
-Build the source adapter for the pinned HBC 96, 97 or 99 interpreter with JIT
+Build the source adapter for the pinned HBC 96–99 interpreters with JIT
 disabled. The build writes to a separate `android-interpreter-hooks` directory
 for each version. It produces `API/hermes/libhermes.so` for HBC 96 and
-`lib/libhermesvm.so` for HBC 97 and 99.
+`lib/libhermesvm.so` for HBC 97–99.
 
 ```sh
 uv run --locked --group build python hermes/tools/build_toolchains.py \
-  --versions 96 97 99 --interpreter-hooks --link-page-size 16384
+  --versions 96 97 98 99 --interpreter-hooks --link-page-size 16384
 ```
 
 Link the adapted VM and `purehermes::core` into the app. Register a
@@ -345,7 +345,7 @@ The native Android regression program is
 `hermes/tests/interpreter_device.cmake` after adding this repository as a
 subdirectory, with `HERMES_VM` set to the adapted ELF and `HERMES_SOURCE`
 pointing to the pinned source. Compile `hermes/tests/interpreter_fixture.js`
-with the pinned `hermesc -O -emit-binary`. For HBC 96 and 97, set
+with the pinned `hermesc -O -emit-binary`. For HBC 96–98, set
 `PUREHERMES_INTERPRETER_TEST_EXECUTABLE=ON` and run
 `purehermes_interpreter_device` on Android with the HBC fixture path and the
 adapted VM on `LD_LIBRARY_PATH`. For HBC 99, load the default `libtest.so`
@@ -353,7 +353,7 @@ through the Android suite's `MainActivity` with the adapted VM, fbjni and the
 fixture. On a headless ART guest, use the Java command-line entry point with
 the fixture path. The suite reports the page size and checks the hook behavior.
 
-The adapted HBC 96, 97 and 99 suites passed in headless ARM64 QEMU guests with
+The adapted HBC 96–99 suites passed in headless ARM64 QEMU guests with
 Android 15 and a 16 KiB kernel. The suite checked separate JSI and JS-to-JS
 call events, skip and normal return, shared bytecode offsets, recursion,
 exceptions, constructors, generators, and own-property reads, writes and

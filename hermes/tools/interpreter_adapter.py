@@ -4,7 +4,7 @@ import pathlib
 import shutil
 
 HERMES = pathlib.Path(__file__).resolve().parents[1]
-SUPPORTED_VERSIONS = (96, 97, 99)
+SUPPORTED_VERSIONS = (96, 97, 98, 99)
 
 INCLUDE_SITE = (
     '#include "Interpreter-internal.h"\n',
@@ -100,7 +100,7 @@ def stage(source: pathlib.Path, target: pathlib.Path, version: int) -> pathlib.P
         )
     interpreter = pathlib.Path("lib/VM/Interpreter.cpp")
     content = (source / interpreter).read_text()
-    sites = MODERN_SITES if version == 99 else LEGACY_SITES
+    sites = MODERN_SITES if version >= 98 else LEGACY_SITES
     for anchor, replacement in (INCLUDE_SITE, *sites):
         if content.count(anchor) != 1:
             raise ValueError(

@@ -124,13 +124,13 @@ if __name__ == "__main__":
     p.add_argument(
         "--interpreter-hooks",
         action="store_true",
-        help="build separate HBC 96, 97 or 99 VMs with the source adapter",
+        help="build separate VMs with the source adapter for the selected versions",
     )
     a = p.parse_args()
     if a.interpreter_hooks and (
         a.fetch_only or any(version not in SUPPORTED_VERSIONS for version in a.versions)
     ):
-        p.error("--interpreter-hooks requires a build of HBC 96, 97 and/or 99")
+        p.error("--interpreter-hooks requires a build of a supported HBC version")
     work = ROOT / "build/hermes-toolchains"
     work.mkdir(parents=True, exist_ok=True)
     if a.fetch_only:
