@@ -193,6 +193,7 @@ Bundle Bundle::read(const uint8_t* bytes, size_t size) {
     take(get(h, "cjsModuleCount"), 8);
     take(get(h, "functionSourceCount"), 8);
     const size_t bytecode_start = p;
+    std::vector<bool> generator_bodies(nf);
     for (size_t i = 0; i < nf; ++i) {
         const size_t f = functions + i * fmt.function_size;
         std::map<std::string, uint32_t> values;
@@ -286,10 +287,17 @@ Bundle Bundle::read(const uint8_t* bytes, size_t size) {
                     vo, count, fun.id, in.offset);
             }
             if (in.name == "Ret") fun.returns.push_back(in.offset);
+            if (in.name == "CreateGenerator" || in.name == "CreateGeneratorLongIndex") {
+                fun.generator = true;
+                const auto body = uint32_t(in.operands[2]);
+                if (body < nf) generator_bodies[body] = true;
+            }
             fun.instructions.push_back(std::move(in));
         }
         out.functions_.push_back(std::move(fun));
     }
+    for (size_t i = 0; i < nf; ++i)
+        out.functions_[i].generator |= generator_bodies[i];
     return out;
 }
 const Function& Bundle::function(uint32_t id) const {

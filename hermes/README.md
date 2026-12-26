@@ -268,13 +268,14 @@ uv run --locked python hermes/tests/test_scan_profile.py
 
 ## Before, skip and own properties in an embedded Hermes VM
 
-Build the source adapter for the pinned HBC 99 interpreter with JIT disabled.
-The build leaves the original pinned sources and release-profile artifacts
-available and writes the adapted VM under `android-interpreter-hooks/lib/`.
+Build the source adapter for the pinned HBC 96, 97 or 99 interpreter with JIT
+disabled. The build writes to a separate `android-interpreter-hooks` directory
+for each version. It produces `API/hermes/libhermes.so` for HBC 96 and
+`lib/libhermesvm.so` for HBC 97 and 99.
 
 ```sh
 uv run --locked --group build python hermes/tools/build_toolchains.py \
-  --versions 99 --interpreter-hooks --link-page-size 16384
+  --versions 96 97 99 --interpreter-hooks --link-page-size 16384
 ```
 
 Link the adapted VM and `purehermes::core` into the app. Register a
@@ -311,7 +312,8 @@ purehermes::InterpreterHook hook(
 - Ordinary interpreted calls from JSI or JavaScript run the before callback
   before parameters are read. It can inspect the actual argument count and
   copy Number, bool, null and undefined arguments and receiver. Replacements
-  address existing explicit argument slots.
+  address existing explicit argument slots. The interpreter gives the adapter
+  the function ID and frame it already uses to execute the call.
 - Skip returns the supplied primitive immediately. The after callback runs
   on a normal bytecode return and can replace it with a primitive. A skipped
   or thrown call has no after callback. Constructors and generator/async
@@ -321,6 +323,8 @@ purehermes::InterpreterHook hook(
   copies a value from `this` or an argument into an existing writable slot,
   including heap references. The VM's slot setter applies the write barrier.
 - The before callback updates existing slots without VM allocation.
+  The HBC 96 build with compressed slots accepts inline integers for Number
+  property stores at entry. Use the after callback for values that need boxing.
   The after callback can also store boxed numbers and use
   `define_own_property` or `define_own_property_from` to create an own data
   property on an extensible ordinary object. The VM roots the receiver,
@@ -341,17 +345,21 @@ The native Android regression program is
 `hermes/tests/interpreter_device.cmake` after adding this repository as a
 subdirectory, with `HERMES_VM` set to the adapted ELF and `HERMES_SOURCE`
 pointing to the pinned source. Compile `hermes/tests/interpreter_fixture.js`
-with the pinned `hermesc -O -emit-binary`. Load the resulting `libtest.so`
-through the Android suite's `MainActivity` with the adapted VM, fbjni, and the
-fixture. On a headless ART guest, use its command-line entry point with the
-fixture path. The suite reports the page size and checks the hook behavior.
+with the pinned `hermesc -O -emit-binary`. For HBC 96 and 97, set
+`PUREHERMES_INTERPRETER_TEST_EXECUTABLE=ON` and run
+`purehermes_interpreter_device` on Android with the HBC fixture path and the
+adapted VM on `LD_LIBRARY_PATH`. For HBC 99, load the default `libtest.so`
+through the Android suite's `MainActivity` with the adapted VM, fbjni and the
+fixture. On a headless ART guest, use the Java command-line entry point with
+the fixture path. The suite reports the page size and checks the hook behavior.
 
-The adapted HBC 99 suite passed in a headless ARM64 QEMU guest with Android 15
-ART and a 16 KiB kernel. The suite exercised calls from JSI and JavaScript,
-skip and normal return, shared bytecode offsets, recursion, exception and
-constructor behavior, and own-property reads, writes and additions across
-two runtimes. A collection before and after the writes verifies that copied
-object references remain reachable.
+The adapted HBC 96, 97 and 99 suites passed in headless ARM64 QEMU guests with
+Android 15 and a 16 KiB kernel. The suite checked separate JSI and JS-to-JS
+call events, skip and normal return, shared bytecode offsets, recursion,
+exceptions, constructors, generators, and own-property reads, writes and
+additions across two runtimes. Collections before and after the writes checked
+that copied object references remained reachable. The suite also compared the
+HBC buffer with its original contents after execution.
 The stock HBC 98 and 99 release-profile suites also passed on that 16 KiB
 guest with 40 matched return callbacks each.
 

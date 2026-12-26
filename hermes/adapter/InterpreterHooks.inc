@@ -1,5 +1,6 @@
 // Compiled as part of Interpreter.cpp to use the exact VM types and configuration.
 #include <purehermes/interpreter_hooks.h>
+#include <cmath>
 
 #if HERMESVM_JIT
 #error The PureHermes interpreter adapter requires a build without JIT.
@@ -75,9 +76,36 @@ std::optional<NamedPropertyDescriptor> own_descriptor(Runtime& runtime, JSObject
     if (!descriptor) return std::nullopt;
     const auto flags = descriptor->flags;
     if (!flags.isValid() || flags.accessor || flags.indexed || flags.internalSetter ||
-        flags.hostObject || flags.proxyObject || flags.privateName || flags.flagsTransition)
+        flags.hostObject || flags.proxyObject || flags.flagsTransition)
         return std::nullopt;
+#if PUREHERMES_ADAPTER_HBC_VERSION >= 99
+    if (flags.privateName) return std::nullopt;
+#endif
     return *descriptor;
+}
+
+bool can_store_without_allocation(HermesValue value) {
+#if PUREHERMES_ADAPTER_HBC_VERSION == 96 && defined(HERMESVM_ALLOW_COMPRESSED_POINTERS)
+#ifdef HERMESVM_SANITIZE_HANDLES
+    if (!value.isPointer()) return false;
+#endif
+    if (!value.isNumber()) return true;
+    // This range fits the old compressed small-integer slot without boxing.
+    const double number = value.getNumber();
+    constexpr double limit = 1 << 27;
+    return number >= -limit && number < limit && number == std::trunc(number) &&
+        (number != 0 || !std::signbit(number));
+#elif PUREHERMES_ADAPTER_HBC_VERSION == 97 && defined(HERMESVM_BOXED_DOUBLES)
+#ifdef HERMESVM_SANITIZE_HANDLES
+    if (!value.isPointer()) return false;
+#endif
+    return !value.isNumber();
+#elif PUREHERMES_ADAPTER_HBC_VERSION >= 99
+    return !value.isNumber() || SmallHermesValue::canInlineDouble(value.getNumber());
+#else
+    (void)value;
+    return true;
+#endif
 }
 
 bool set_property(CallState& state, std::optional<size_t> index, std::u16string_view name,
@@ -88,7 +116,7 @@ bool set_property(CallState& state, std::optional<size_t> index, std::u16string_
     const auto descriptor = own_descriptor(runtime, object, name);
     if (!descriptor || !descriptor->flags.writable) return false;
     if (state.before) {
-        if (value.isNumber() && !SmallHermesValue::canInlineDouble(value.getNumber())) return false;
+        if (!can_store_without_allocation(value)) return false;
         JSObject::setNamedSlotValueUnsafe(
             object, runtime, *descriptor, SmallHermesValue::encodeHermesValue(value, runtime));
     } else {
@@ -135,11 +163,17 @@ struct CallbackScope {
 struct InterpreterAccess {
     static bool active() { return active_hook && !in_callback; }
 
-    static void dispatch(CallState& state, CodeBlock* code) {
+    static void dispatch(CallState& state, hermes::vm::CodeBlock* code) {
         if (!active() || state.frame.isConstructorCall()) return;
-        const auto* provider = code->getRuntimeModule()->getBytecode();
-        if (!llvh::isa<hermes::hbc::BCProviderFromBuffer>(provider)) return;
-        const auto bytecode = provider->getRawBuffer();
+#if PUREHERMES_ADAPTER_HBC_VERSION == 96
+        // This bytecode format has no function kind. Use the VM's callee type
+        // to exclude generator and async frames. Direct calls have no JS callee object.
+        const auto callee = state.frame.getCalleeClosureOrCBRef();
+        if (callee.isObject() && vmcast<JSObject>(callee)->getKind() != CellKind::JSFunctionKind)
+            return;
+#endif
+        const auto bytecode = code->getRuntimeModule()->getBytecode()->getRawBuffer();
+        if (bytecode.empty()) return;
         for (auto* hook = active_hook; hook; hook = hook->previous_) {
             if (code->getFunctionID() != hook->function_) continue;
             const auto& target = hook->bundle_->bytes();
@@ -155,15 +189,16 @@ struct InterpreterAccess {
         }
     }
 
-    static std::optional<HermesValue> before(Runtime& runtime, CodeBlock* code,
+    static std::optional<HermesValue> before(Runtime& runtime, hermes::vm::CodeBlock* code,
                                               StackFramePtr frame) {
+        if (!active()) return std::nullopt;
         NoAllocScope no_alloc(runtime);
         CallState state{runtime, frame, true, std::nullopt};
         dispatch(state, code);
         return state.output;
     }
 
-    static CallResult<HermesValue> after(Runtime& runtime, CodeBlock* code,
+    static CallResult<HermesValue> after(Runtime& runtime, hermes::vm::CodeBlock* code,
                                         StackFramePtr frame, const PinnedHermesValue& result) {
         CallState state{runtime, frame, false, std::nullopt, &result};
         dispatch(state, code);
@@ -178,8 +213,9 @@ PUREHERMES_API InterpreterHook::InterpreterHook(const Bundle& bundle, FunctionSe
                                                     CallCallback before, CallCallback after,
                                                     void* user_data) noexcept {
     const auto& functions = bundle.functions();
-    if (bundle.version() != 99 || selector.id >= functions.size() ||
-        functions[selector.id].kind != 0 || (!before && !after)) return;
+    if (bundle.version() != PUREHERMES_ADAPTER_HBC_VERSION || selector.id >= functions.size() ||
+        functions[selector.id].kind != 0 || functions[selector.id].generator ||
+        (!before && !after)) return;
     bundle_ = &bundle;
     function_ = selector.id;
     before_ = before;

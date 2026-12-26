@@ -12,7 +12,7 @@ import sys
 import urllib.request
 import zipfile
 
-from interpreter_adapter import stage
+from interpreter_adapter import SUPPORTED_VERSIONS, stage
 from toolchains import fetch_source, format_pins, toolchain
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -85,7 +85,7 @@ def build(v, work, ndk, cmake, jobs, fbjni, link_page_size, interpreter_hooks):
         ]
     android = tc / "android"
     if interpreter_hooks:
-        source = stage(source, tc / "interpreter-hooks-source")
+        source = stage(source, tc / "interpreter-hooks-source", v)
         android = tc / "android-interpreter-hooks"
     run([cmake, "-S", source, "-B", android, *common, *options])
     run(
@@ -124,11 +124,13 @@ if __name__ == "__main__":
     p.add_argument(
         "--interpreter-hooks",
         action="store_true",
-        help="build a separate HBC 99 VM with the source adapter",
+        help="build separate HBC 96, 97 or 99 VMs with the source adapter",
     )
     a = p.parse_args()
-    if a.interpreter_hooks and (a.versions != [99] or a.fetch_only):
-        p.error("--interpreter-hooks requires --versions 99 and a build")
+    if a.interpreter_hooks and (
+        a.fetch_only or any(version not in SUPPORTED_VERSIONS for version in a.versions)
+    ):
+        p.error("--interpreter-hooks requires a build of HBC 96, 97 and/or 99")
     work = ROOT / "build/hermes-toolchains"
     work.mkdir(parents=True, exist_ok=True)
     if a.fetch_only:

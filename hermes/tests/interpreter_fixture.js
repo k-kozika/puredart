@@ -50,3 +50,11 @@ globalThis.checkHeldProps = function checkHeldProps() {
   return obj.child.value === 98 && obj.newChild === obj.child && obj["新"] === 12.125;
 };
 globalThis.primitiveReceiver = function primitiveReceiver() { return this; };
+globalThis.observedGenerator = function* observedGenerator() {
+  yield 41;
+  return 42;
+};
+globalThis.callObservedGenerator = function callObservedGenerator() {
+  const generator = globalThis.observedGenerator();
+  return generator.next().value + generator.next().value;
+};

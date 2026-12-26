@@ -1,8 +1,12 @@
-#include <jni.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <stdexcept>
+
+#ifndef PUREHERMES_INTERPRETER_TEST_EXECUTABLE
+#include <jni.h>
+#endif
 
 #include "hermes/hermes.h"
 #include "jsi/instrumentation.h"
@@ -147,7 +151,9 @@ void run(const Bundle& bundle) {
         const Value args[] = {5, false, Value::undefined(), Value::null()};
         check(function("change").call(rt, static_cast<const Value*>(args), size_t{4}).asNumber() ==
                   9.5, "external argument and result");
-        check(function("callChange").call(rt).asNumber() == 9.5, "internal argument and result");
+        check(change.entered == 1 && change.returned == 1, "JSI call events");
+        check(function("callChange").call(rt).asNumber() == 9.5, "JS-to-JS argument and result");
+        check(change.entered == 2 && change.returned == 2, "JS-to-JS call events");
         check(!function("skip").call(rt).getBool(), "external skip");
         check(!function("callSkip").call(rt).getBool(), "interpreter skip");
         check(function("twinA").call(rt, 7).asNumber() == 8 &&
@@ -176,15 +182,22 @@ void run(const Bundle& bundle) {
     check(props.ok && props.entered == 1 && props.returned == 1, "property operations");
     check(recv.ok && recv.entered == 1 && recv.returned == 1, "this and return values");
     check(function("skip").call(rt).asNumber() == -1, "scope restores baseline");
+    // The generator factory and body can have different names or share a name.
+    size_t generator_candidates = 0;
+    for (const auto& entry : bundle.functions()) {
+        if (!entry.generator) continue;
+        ++generator_candidates;
+        Observations generator;
+        InterpreterHook hook(bundle, {entry.id}, count_before, count_after, &generator);
+        check(function("callObservedGenerator").call(rt).asNumber() == 83, "generator execution");
+        check(generator.entered == 0 && generator.returned == 0, "generator without callbacks");
+    }
+    check(generator_candidates == 2, "generator factory and body");
+    check(std::equal(bundle.bytes().begin(), bundle.bytes().end(), code->data()),
+          "bytecode remains unchanged");
 }
 
-}  // namespace
-
-extern "C" JNIEXPORT jstring JNICALL Java_org_purehermes_test_MainActivity_run(
-    JNIEnv* env, jclass, jstring path) {
-    const char* file = env->GetStringUTFChars(path, nullptr);
-    if (!file) return nullptr;
-    std::string result;
+std::string verify(const char* file) {
     try {
         auto bundle = Bundle::read_file(file);
         const auto& first = bundle.function("twinA");
@@ -192,11 +205,33 @@ extern "C" JNIEXPORT jstring JNICALL Java_org_purehermes_test_MainActivity_run(
         check(first.id != second.id && first.offset == second.offset, "shared bytecode fixture");
         run(bundle);
         run(bundle);
-        result = "PASS HBC " + std::to_string(bundle.version()) +
-                 " interpreter hooks, runtimes=2, page_size=" + std::to_string(sysconf(_SC_PAGESIZE));
+        return "PASS HBC " + std::to_string(bundle.version()) +
+            " interpreter hooks, JSI and JS-to-JS, runtimes=2, page_size=" +
+            std::to_string(sysconf(_SC_PAGESIZE));
     } catch (const std::exception& error) {
-        result = std::string("FAIL ") + error.what();
+        return std::string("FAIL ") + error.what();
     }
+}
+
+}  // namespace
+
+#ifdef PUREHERMES_INTERPRETER_TEST_EXECUTABLE
+int main(int argc, char** argv) {
+    if (argc != 2) {
+        std::fprintf(stderr, "Usage: %s fixture.hbc\n", argv[0]);
+        return 2;
+    }
+    const auto result = verify(argv[1]);
+    std::puts(result.c_str());
+    return result.rfind("PASS ", 0) == 0 ? 0 : 1;
+}
+#else
+extern "C" JNIEXPORT jstring JNICALL Java_org_purehermes_test_MainActivity_run(
+    JNIEnv* env, jclass, jstring path) {
+    const char* file = env->GetStringUTFChars(path, nullptr);
+    if (!file) return nullptr;
+    const auto result = verify(file);
     env->ReleaseStringUTFChars(path, file);
     return env->NewStringUTF(result.c_str());
 }
+#endif
