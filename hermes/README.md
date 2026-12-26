@@ -266,6 +266,55 @@ The stripped-ELF fixture tests use the NDK LLVM tools on `PATH`.
 uv run --locked python hermes/tests/test_scan_profile.py
 ```
 
+## Observing calls through a JavaScript property on a stock VM
+
+Use `hermes/js/proxy_hooks.js` on a function-valued own data property that your
+application controls. The module exports `hookMethod(owner, key, observe)`.
+An embedder can also evaluate the file with JSI `evaluateJavaScript` and use
+the returned function as the installer.
+
+```js
+const hookMethod = require('./hermes/js/proxy_hooks');
+const dispose = hookMethod(service, 'update', (event) => {
+  if (event.type === 'return') console.log(event.value);
+});
+// Calls through service.update now run the observer.
+dispose();
+```
+
+- An ordinary call emits `call` and then `return` with the value or `throw`
+  with the original exception. Both events share `event.call`, which contains
+  the original `receiver` and a shallow copy of `args`. Observer exceptions
+  propagate to the caller. A returned `Promise` is the immediate return value.
+- The key is a string or symbol. The property must be writable or configurable.
+  For a prototype method, pass the prototype that owns the property.
+  Constructors and direct calls via references captured before installation
+  emit no events. Future property lookups use the proxy, including JS-to-JS
+  calls that go through that property.
+- `dispose()` stops observations, including from saved references to that proxy.
+  It returns `true` when it restores the previous value. A property replaced,
+  deleted, or made immutable by the application is left alone. If multiple
+  hooks wrap the same property, dispose them in reverse installation order
+  to restore the original function. A call already in progress still reports
+  its terminal event to the observer that saw its entry.
+
+To test against a stock VM, include `hermes/tests/proxy_device.cmake` in an
+Android CMake project and set `HERMES_VM` and `HERMES_SOURCE` to the library
+and matching Hermes source tree. For a VM with a separate JSI library, set
+`HERMES_JSI_LIBRARY` and `HERMES_JSI_INCLUDE` to the matching library and
+header root. Compile `hermes/tests/proxy_fixture.js` with the matching
+`hermesc -O -emit-binary` and place `proxy_hooks.js` and `proxy_test.js` beside
+the resulting HBC. Run `purehermes_proxy_device` with the HBC path and the VM
+libraries on `LD_LIBRARY_PATH`. For the existing Android JNI test harness,
+set `PUREHERMES_PROXY_TEST_JNI=ON` to produce `libtest.so`.
+
+The suite passed on Android 15 ARM64 QEMU using the React Native 0.76.0 release
+VM for HBC 96 with 4 KiB pages and an unmodified build of the pinned HBC 97 VM
+with 16 KiB pages. It checked calls through the replaced property, calls through
+a reference captured earlier, exception propagation, recursion, and cleanup
+after the application replaces or freezes the property. The HBC buffer was
+compared with its original bytes after the run.
+
 ## Before, skip and own properties in an embedded Hermes VM
 
 Build the source adapter for the pinned HBC 96–99 interpreters with JIT
