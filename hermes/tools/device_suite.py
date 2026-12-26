@@ -6,6 +6,7 @@ no cross-version bytecode conversion and no target bytecode mutation.
 """
 
 import argparse
+import json
 import os
 import pathlib
 import shutil
@@ -14,6 +15,8 @@ import sys
 import urllib.request
 import zipfile
 
+from profile_fields import profile_header
+from runtime_profile import COMPLETE_VERSIONS
 from toolchains import toolchain
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -25,10 +28,57 @@ def run(args, **kwargs):
     subprocess.run([str(x) for x in args], check=True, **kwargs)
 
 
-def build(version, sdk, ndk, cmake, python):
+def symbol_profile(vm, version, output, llvm, python):
+    run(
+        [
+            python,
+            ROOT / "hermes/tools/profile.py",
+            vm,
+            version,
+            output,
+            "--llvm",
+            llvm,
+        ]
+    )
+
+
+def stripped_profile(vm, version, work, llvm, python):
+    if version not in COMPLETE_VERSIONS:
+        raise ValueError("complete stripped profiles support HBC 98 and 99")
+    stripped = work / vm.name
+    if stripped.resolve() == vm.resolve():
+        raise ValueError("stripped ELF output must be separate from the input")
+    detected = work / "profile.json"
+    expected = work / "oracle.json"
+    run([llvm / "llvm-objcopy", "--strip-sections", vm, stripped])
+    run(
+        [
+            python,
+            ROOT / "hermes/tools/scan_profile.py",
+            stripped,
+            "--emit-profile",
+            detected,
+        ]
+    )
+    symbol_profile(vm, version, expected, llvm, python)
+    actual, oracle = (json.loads(path.read_text()) for path in (detected, expected))
+    differences = {
+        field: (value, actual.get(field))
+        for field, value in oracle.items()
+        if actual.get(field) != value
+    }
+    if differences:
+        raise ValueError(
+            f"stripped profile differs from symbol/DWARF oracle: {differences}"
+        )
+    (work / "profile.h").write_text(profile_header(actual, "test_profile"))
+    return stripped
+
+
+def build(version, sdk, ndk, cmake, python, from_stripped=False):
     prebuilt = find_ndk_prebuilt(ndk)
     tc = toolchain(version)
-    work = tc / "device"
+    work = tc / ("device-stripped" if from_stripped else "device")
     work.mkdir(exist_ok=True)
     tools = sdk / "build-tools/37.0.0"
     android = sdk / "platforms/android-35/android.jar"
@@ -37,17 +87,12 @@ def build(version, sdk, ndk, cmake, python):
         if version == 96
         else "android/lib/libhermesvm.so"
     )
-    run(
-        [
-            python,
-            ROOT / "hermes/tools/profile.py",
-            vm,
-            version,
-            tc / "profile.json",
-            "--llvm",
-            prebuilt / "bin",
-        ]
-    )
+    if from_stripped:
+        vm = stripped_profile(vm, version, work, prebuilt / "bin", python)
+        profile_dir = work
+    else:
+        symbol_profile(vm, version, tc / "profile.json", prebuilt / "bin", python)
+        profile_dir = tc
     run(
         [
             tc / "host/bin/hermesc",
@@ -77,6 +122,7 @@ def build(version, sdk, ndk, cmake, python):
             "-DREPOSITORY=" + str(ROOT),
             "-DTOOLCHAIN=" + str(tc),
             "-DVM_LIBRARY=" + str(vm),
+            "-DTEST_PROFILE_DIR=" + str(profile_dir),
         ]
     )
     run([cmake, "--build", work / "native-build", "-j", "4"])
@@ -186,11 +232,18 @@ if __name__ == "__main__":
     p.add_argument("--sdk", type=pathlib.Path)
     p.add_argument("--ndk", type=pathlib.Path)
     p.add_argument("--cmake", default=shutil.which("cmake"))
+    p.add_argument(
+        "--stripped-profile",
+        action="store_true",
+        help="derive the HBC 98/99 test profile from ELF load segments and verify it against DWARF",
+    )
     a = p.parse_args()
+    if a.stripped_profile and any(v not in COMPLETE_VERSIONS for v in a.versions):
+        p.error("--stripped-profile requires --versions 98 and/or 99")
     sdk = find_sdk(a.sdk)
     ndk = find_ndk(a.ndk, sdk=sdk, version="27.1.12297006")
     for v in a.versions:
         print(
-            build(v, sdk, ndk, a.cmake, sys.executable),
+            build(v, sdk, ndk, a.cmake, sys.executable, a.stripped_profile),
             flush=True,
         )

@@ -232,6 +232,17 @@ set `LD_LIBRARY_PATH` to the library directory and run:
 dalvikvm64 -cp classes.dex org.purehermes.test.MainActivity /path/to/fixture.hbc
 ```
 
+For a reviewed HBC 98 or 99 build with debug information, the device harness
+can generate an ELF fixture with the entire section table removed. It derives
+the runtime profile from that fixture, compares the result with an independent
+symbol/DWARF extraction, and packages the stripped VM with the generated
+profile. Run the harness with a matching toolchain:
+
+```sh
+uv run --locked --group build python hermes/tools/device_suite.py \
+  --versions 98 99 --stripped-profile
+```
+
 The stripped-ELF fixture tests use the NDK LLVM tools on `PATH`.
 
 ```sh
@@ -321,7 +332,9 @@ fixture path. The suite reports the page size and checks the hook behavior.
 The adapted HBC 99 suite passed in a headless ARM64 QEMU guest with Android 15
 ART and a 16 KiB kernel. The suite exercised calls from JSI and JavaScript,
 skip and normal return, shared bytecode offsets, recursion, exception and
-constructor behavior, and own-property reads and writes across two runtimes.
+constructor behavior, and own-property reads, writes and additions across
+two runtimes. A collection before and after the writes verifies that copied
+object references remain reachable.
 The stock HBC 98 and 99 release-profile suites also passed on that 16 KiB
 guest with 40 matched return callbacks each.
 

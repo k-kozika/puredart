@@ -132,6 +132,20 @@ class StrippedElfTests(unittest.TestCase):
                     self.assertEqual(ret_load["frame_register_at_load"], 20)
                     self.assertEqual(ret_load["value_register"], 23)
 
+    @unittest.skipUnless(shutil.which("llvm-objcopy"), "requires llvm-objcopy")
+    def test_sectionless_elf_has_same_evidence(self):
+        for packed in ("none", "relr", "android"):
+            with self.subTest(packed=packed):
+                _, stripped = self.build(99, packed=packed)
+                sectionless = self.work / "sectionless.so"
+                subprocess.run(
+                    ["llvm-objcopy", "--strip-sections", stripped, sectionless],
+                    check=True,
+                )
+                with ElfImage(sectionless, read_symbols=False) as image:
+                    self.assertEqual(image.elf.num_sections(), 0)
+                self.assertEqual(scan(sectionless, 99), scan(stripped, 99))
+
     def test_ambiguous_tables(self):
         _, stripped = self.build(99, tables=2)
         report = scan(stripped, 99)
