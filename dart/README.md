@@ -250,6 +250,48 @@ memory and preserve the Dart type of compressed slots. Heap-reference stores
 require the VM's write barrier and type checks. Map insertion/deletion and
 List resizing require the corresponding Dart operations.
 
+## Writing Dart references and editing Map entries
+
+An app can add the `puredart_managed` package from `dart/managed` and pass a
+dispatcher from `withManagedMutations()` to a synchronous, non-leaf
+`dart:ffi` call. In the native function, include `puredart/managed.h` and
+construct a `puredart::managed::Mutations` with the borrowed dispatcher. The
+receiver, key, field binding, and value travel as Dart FFI `Handle` values.
+
+```cpp
+extern "C" puredart::managed::Handle put_entry(
+    puredart::managed::Mutate dispatch, puredart::managed::Handle map,
+    puredart::managed::Handle key, puredart::managed::Handle value) {
+    const puredart::managed::Mutations mutations(dispatch);
+    return mutations.put_map_entry(map, key, value);
+}
+```
+
+Declare the native signature as
+`Handle Function(Pointer<NativeFunction<MutationDispatch>>, Handle, Handle, Handle)`.
+Call it inside `withManagedMutations((dispatch) => putEntry(dispatch, map, key, value))`.
+
+For fields, pass a `ManagedField<Receiver, Value>` with a typed assignment
+such as `ManagedField<Counter, Payload>((receiver, value) => receiver.payload = value)`.
+The native `set_field()` calls that setter. `set_list_element()` calls Dart's
+indexed setter. `replace_map_value()` returns false for an absent key,
+`put_map_entry()` uses the map's insertion or replacement path, and
+`remove_map_entry()` returns the removed value or null. Dart runs the type
+checks and write barriers, and handles hashing, equality, and backing
+storage growth. Type, range and immutability errors follow the Dart API.
+
+Borrow the dispatcher and handles on the calling isolate for that FFI call.
+A raw register hook runs in generated Dart code and cannot reenter Dart
+through this API. For app-managed before/post code around a Dart call, keep
+the object in a Dart local or closure for the whole invocation. That reference
+is a GC root across the original call. A raw `vm::Object` remains a borrowed
+view tied to its hook callback.
+
+The integration test in `dart/managed/test` passes heap objects through
+native code, forces collections around and inside the setter, and checks
+reference retention, map growth and deletion, type checks, and immutable
+collections in real Dart AOT.
+
 ## Metadata options
 
 Full metadata includes:

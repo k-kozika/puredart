@@ -1,0 +1,6 @@
+name: puredart_managed
+description: Dart-managed writes for the Puredart native adapter.
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: '>=3.11.0 <4.0.0'
