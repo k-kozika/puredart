@@ -17,6 +17,7 @@ import zipfile
 
 from profile_fields import profile_header
 from runtime_profile import COMPLETE_VERSIONS
+from scan_profile import scan
 from toolchains import toolchain
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -46,16 +47,17 @@ def stripped_profile(vm, version, work, llvm, python):
     if version not in COMPLETE_VERSIONS:
         raise ValueError("complete stripped profiles support HBC 98 and 99")
     stripped = work / vm.name
-    if stripped.resolve() == vm.resolve():
+    sectionless = work / f"sectionless-{vm.name}"
+    if vm.resolve() in {stripped.resolve(), sectionless.resolve()}:
         raise ValueError("stripped ELF output must be separate from the input")
     detected = work / "profile.json"
     expected = work / "oracle.json"
-    run([llvm / "llvm-objcopy", "--strip-sections", vm, stripped])
+    run([llvm / "llvm-objcopy", "--strip-sections", vm, sectionless])
     run(
         [
             python,
             ROOT / "hermes/tools/scan_profile.py",
-            stripped,
+            sectionless,
             "--emit-profile",
             detected,
         ]
@@ -71,6 +73,11 @@ def stripped_profile(vm, version, work, llvm, python):
         raise ValueError(
             f"stripped profile differs from symbol/DWARF oracle: {differences}"
         )
+    # Android's loader checks section header metadata even though the
+    # profile scanner can work entirely from load segments.
+    run([llvm / "llvm-strip", "--strip-all", "-o", stripped, vm])
+    if scan(stripped, version, complete=True).get("profile") != actual:
+        raise ValueError("device ELF disagrees with the sectionless profile")
     (work / "profile.h").write_text(profile_header(actual, "test_profile"))
     return stripped
 

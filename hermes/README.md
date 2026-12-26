@@ -222,6 +222,10 @@ and preserved HBC bytes. ARM64 emulation ran the release ELF from HBC 98 Maven
 builds `250829098.0.18` and `250829098.0.19`. The generated HBC 99 profile for
 `260318099.0.9` also passed in an emulated ARM64 guest using Android 27 ART.
 The three generated profiles matched the symbol/DWARF extractor on all fields.
+Additional release builds `250829098.0.10`, `260318099.0.0`, and
+`260318099.0.8` also matched the oracle on all 22 fields, including when
+the analysis input had its section headers removed. Their original stripped
+libraries passed the runtime harness on Android 15 with 16 KiB pages.
 
 The release test's `org.purehermes.test.MainActivity` also has a command-line
 entry point for guests with ART and no activity manager. With `classes.dex`,
@@ -235,8 +239,9 @@ dalvikvm64 -cp classes.dex org.purehermes.test.MainActivity /path/to/fixture.hbc
 For a reviewed HBC 98 or 99 build with debug information, the device harness
 can generate an ELF fixture with the entire section table removed. It derives
 the runtime profile from that fixture, compares the result with an independent
-symbol/DWARF extraction, and packages the stripped VM with the generated
-profile. Run the harness with a matching toolchain:
+symbol/DWARF extraction, and verifies a loadable stripped copy with the
+same profile for packaging. The loadable copy keeps the section headers
+required by Android's linker. Run the harness with a matching toolchain:
 
 ```sh
 uv run --locked --group build python hermes/tools/device_suite.py \

@@ -1,5 +1,8 @@
 .text
-.p2align 2
+// Keep the BTI landing pad and patched instruction on adjacent 64-byte
+// cache lines, exercising an entry that the caller ran before patching.
+.p2align 6
+.space 60
 .global ph_stack_target
 .type ph_stack_target, %function
 ph_stack_target:
