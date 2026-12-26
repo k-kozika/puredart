@@ -1,11 +1,11 @@
 if(NOT DEFINED CLANG OR NOT DEFINED LLVM_READELF OR NOT DEFINED LLVM_OBJDUMP OR
-   NOT DEFINED SOURCE OR NOT DEFINED OBJECT)
+   NOT DEFINED SOURCE OR NOT DEFINED OBJECT OR NOT DEFINED INCLUDE OR NOT DEFINED CAPACITY)
     message(FATAL_ERROR "ARM64 CFI test is missing a required path")
 endif()
 
 execute_process(
     COMMAND "${CLANG}" --target=aarch64-linux-android24 -mbranch-protection=standard
-            -c "${SOURCE}" -o "${OBJECT}"
+            -I "${INCLUDE}" -c "${SOURCE}" -o "${OBJECT}"
     RESULT_VARIABLE assemble_result
     OUTPUT_VARIABLE assemble_output
     ERROR_VARIABLE assemble_error
@@ -26,8 +26,8 @@ endif()
 
 string(REGEX MATCHALL "bti[ \t]+c" bti_landings "${disassembly}")
 list(LENGTH bti_landings bti_count)
-if(NOT bti_count EQUAL 16)
-    message(FATAL_ERROR "expected 16 BTI call landing pads, found ${bti_count}:\n${disassembly}")
+if(NOT bti_count EQUAL CAPACITY)
+    message(FATAL_ERROR "expected ${CAPACITY} BTI call landing pads, found ${bti_count}:\n${disassembly}")
 endif()
 
 execute_process(
@@ -70,6 +70,7 @@ endforeach()
 
 string(REGEX MATCHALL "FDE length=" fdes "${unwind}")
 list(LENGTH fdes fde_count)
-if(NOT fde_count EQUAL 17)
-    message(FATAL_ERROR "expected CFI for 16 proxies and common shim, found ${fde_count}")
+math(EXPR expected_fde_count "${CAPACITY} + 1")
+if(NOT fde_count EQUAL expected_fde_count)
+    message(FATAL_ERROR "expected CFI for ${CAPACITY} proxies and common shim, found ${fde_count}")
 endif()

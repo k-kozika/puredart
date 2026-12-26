@@ -17,7 +17,11 @@
 
 namespace {
 
-constexpr size_t kHookSlots = 16;
+#define PUREDART_HOOK_SLOT(number)
+#include "hook_slots.inc"
+#undef PUREDART_HOOK_SLOT
+
+constexpr size_t kHookSlots = PUREDART_INTERNAL_HOOK_CAPACITY;
 
 struct Slot {
     // The callback object is immutable after publication. The atomic pointer
@@ -33,7 +37,19 @@ struct Slot {
 std::array<Slot, kHookSlots> slots;
 std::mutex slots_mutex;
 std::atomic<size_t> active_slots{0};
-thread_local uint32_t dispatching_slots = 0;
+struct DispatchFrame {
+    size_t slot;
+    const DispatchFrame* previous;
+};
+
+thread_local const DispatchFrame* current_dispatch = nullptr;
+
+[[maybe_unused]] bool dispatching(size_t slot) noexcept {
+    for (auto* frame = current_dispatch; frame != nullptr; frame = frame->previous) {
+        if (frame->slot == slot) return true;
+    }
+    return false;
+}
 
 bool publish_callback(Slot& slot, puredart::HookCallback callback) noexcept {
     auto* value = new (std::nothrow) puredart::HookCallback(std::move(callback));
@@ -44,8 +60,10 @@ bool publish_callback(Slot& slot, puredart::HookCallback callback) noexcept {
 }
 
 void clear_callback(Slot& slot) noexcept {
-    slot.published_callback.store(nullptr, std::memory_order_release);
-    while (slot.dispatchers.load(std::memory_order_acquire) != 0) {
+    // A dispatcher and the clearing thread must agree on who arrived
+    // first, even when they are observing different atomics.
+    slot.published_callback.store(nullptr);
+    while (slot.dispatchers.load() != 0) {
         std::this_thread::yield();
     }
     slot.callback.reset();
@@ -57,22 +75,9 @@ extern "C" {
 __attribute__((visibility("hidden"))) uintptr_t puredart_hook_originals[kHookSlots]{};
 
 #if defined(__ANDROID__) && defined(__aarch64__)
-void puredart_hook_proxy_0();
-void puredart_hook_proxy_1();
-void puredart_hook_proxy_2();
-void puredart_hook_proxy_3();
-void puredart_hook_proxy_4();
-void puredart_hook_proxy_5();
-void puredart_hook_proxy_6();
-void puredart_hook_proxy_7();
-void puredart_hook_proxy_8();
-void puredart_hook_proxy_9();
-void puredart_hook_proxy_10();
-void puredart_hook_proxy_11();
-void puredart_hook_proxy_12();
-void puredart_hook_proxy_13();
-void puredart_hook_proxy_14();
-void puredart_hook_proxy_15();
+#define PUREDART_HOOK_SLOT(number) void puredart_hook_proxy_##number();
+#include "hook_slots.inc"
+#undef PUREDART_HOOK_SLOT
 #endif
 }
 
@@ -83,14 +88,14 @@ namespace detail {
 void dispatch_hook(size_t slot, HookContext& context) noexcept {
     if (slot >= kHookSlots) return;
     Slot& state = slots[slot];
-    state.dispatchers.fetch_add(1, std::memory_order_acq_rel);
-    HookCallback* callback = state.published_callback.load(std::memory_order_acquire);
+    state.dispatchers.fetch_add(1);
+    HookCallback* callback = state.published_callback.load();
     if (callback == nullptr) {
         state.dispatchers.fetch_sub(1, std::memory_order_release);
         return;
     }
-    const uint32_t previous_slots = dispatching_slots;
-    dispatching_slots |= uint32_t{1} << slot;
+    const DispatchFrame frame{slot, current_dispatch};
+    current_dispatch = &frame;
     try {
         (*callback)(context);
     } catch (...) {
@@ -99,7 +104,7 @@ void dispatch_hook(size_t slot, HookContext& context) noexcept {
                             "exception escaped hook callback %zu", slot);
 #endif
     }
-    dispatching_slots = previous_slots;
+    current_dispatch = frame.previous;
     state.dispatchers.fetch_sub(1, std::memory_order_release);
 }
 
@@ -115,22 +120,9 @@ bool hook(uintptr_t address, HookCallback callback, void** original) noexcept {
     if (original) *original = nullptr;
     if (address == 0 || !callback || !install()) return false;
     static void* const proxies[kHookSlots] = {
-        reinterpret_cast<void*>(&puredart_hook_proxy_0),
-        reinterpret_cast<void*>(&puredart_hook_proxy_1),
-        reinterpret_cast<void*>(&puredart_hook_proxy_2),
-        reinterpret_cast<void*>(&puredart_hook_proxy_3),
-        reinterpret_cast<void*>(&puredart_hook_proxy_4),
-        reinterpret_cast<void*>(&puredart_hook_proxy_5),
-        reinterpret_cast<void*>(&puredart_hook_proxy_6),
-        reinterpret_cast<void*>(&puredart_hook_proxy_7),
-        reinterpret_cast<void*>(&puredart_hook_proxy_8),
-        reinterpret_cast<void*>(&puredart_hook_proxy_9),
-        reinterpret_cast<void*>(&puredart_hook_proxy_10),
-        reinterpret_cast<void*>(&puredart_hook_proxy_11),
-        reinterpret_cast<void*>(&puredart_hook_proxy_12),
-        reinterpret_cast<void*>(&puredart_hook_proxy_13),
-        reinterpret_cast<void*>(&puredart_hook_proxy_14),
-        reinterpret_cast<void*>(&puredart_hook_proxy_15),
+#define PUREDART_HOOK_SLOT(number) reinterpret_cast<void*>(&puredart_hook_proxy_##number),
+#include "hook_slots.inc"
+#undef PUREDART_HOOK_SLOT
     };
 
     std::lock_guard lock(slots_mutex);
@@ -184,7 +176,7 @@ bool unhook(uintptr_t address) noexcept {
             break;
         }
     }
-    if (slot == kHookSlots || (dispatching_slots & (uint32_t{1} << slot)) != 0) return false;
+    if (slot == kHookSlots || dispatching(slot)) return false;
     if (!purenative::remove(slots[slot].handle)) return false;
 
     clear_callback(slots[slot]);
@@ -214,7 +206,7 @@ bool publish_hook_callback_for_testing(size_t slot, HookCallback callback) noexc
 
 void clear_hook_callback_for_testing(size_t slot) noexcept {
     if (slot >= kHookSlots) return;
-    if ((dispatching_slots & (uint32_t{1} << slot)) != 0) return;
+    if (dispatching(slot)) return;
     std::lock_guard lock(slots_mutex);
     clear_callback(slots[slot]);
 }

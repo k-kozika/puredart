@@ -18,6 +18,7 @@ struct Output {
 };
 extern "C" void test_dart_target();
 extern "C" void test_call_dart(Output*, uintptr_t, uintptr_t, double);
+extern "C" void test_call_dart_at(Output*, uintptr_t, uintptr_t, uintptr_t, double);
 void registers(const Output& output) {
     expect(output.x16 == 0x1616 && output.x17 == 0x1717 && output.x18 == 0x1818,
            "IP/platform registers restored");
@@ -60,18 +61,54 @@ int main() {
     test_call_dart(&output, 2, 3, 1.5);
     expect(unhook(target), "remove outside callback");
 
-    const size_t size = sysconf(_SC_PAGESIZE);
+    constexpr size_t kStride = 32;
+    const size_t capacity = hook_capacity();
+    const size_t size = (capacity + 1) * kStride;
     auto* code = static_cast<unsigned char*>(mmap(nullptr, size, PROT_READ | PROT_WRITE,
                                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     expect(code != MAP_FAILED, "allocate slot targets");
+    const auto address = [&](size_t slot) { return reinterpret_cast<uintptr_t>(code + slot * kStride); };
     const uint32_t instructions[] = {purenative::kBtiC, 0xa9bf79fd, 0xd2800020, 0xa8c179fd, purenative::kRet};
-    for (size_t i = 0; i < hook_capacity() + 1; ++i) std::memcpy(code + i * 32, instructions, sizeof(instructions));
+    for (size_t i = 0; i <= capacity; ++i)
+        std::memcpy(code + i * kStride, instructions, sizeof(instructions));
     __builtin___clear_cache(reinterpret_cast<char*>(code), reinterpret_cast<char*>(code + size));
     expect(mprotect(code, size, PROT_READ | PROT_EXEC) == 0, "protect slot targets");
-    for (size_t i = 0; i < hook_capacity(); ++i)
-        expect(hook(reinterpret_cast<uintptr_t>(code + i * 32), [](HookContext&) {}), "fill slots");
-    expect(!hook(reinterpret_cast<uintptr_t>(code + hook_capacity() * 32), [](HookContext&) {}), "reject overflow");
-    for (size_t i = 0; i < hook_capacity(); ++i) expect(unhook(reinterpret_cast<uintptr_t>(code + i * 32)), "release slots");
+
+    bool nested_call = false;
+    for (size_t i = 0; i < capacity; ++i) {
+        expect(hook(address(i), [&, i](HookContext& c) {
+            expect(!unhook(address(i)), "reject removal while the slot is active");
+            if (nested_call) {
+                expect(!unhook(address(capacity - 1)), "reject removal of an outer slot");
+            }
+            if (i + 1 == capacity && i != 0) {
+                nested_call = true;
+                Output nested{};
+                test_call_dart_at(&nested, 2, 3, address(0), 1.5);
+                nested_call = false;
+                expect(nested.result == 100, "nested hook uses its own callback");
+                expect(!unhook(address(i)), "outer slot is still active after nested dispatch");
+            }
+            c.set_return(100 + i);
+        }), "fill slots");
+    }
+    expect(hook_count() == capacity, "all slots are active");
+    expect(!hook(address(capacity), [](HookContext&) {}), "reject overflow");
+    for (size_t i = 0; i < capacity; ++i) {
+        test_call_dart_at(&output, 2, 3, address(i), 1.5);
+        expect(output.result == 100 + i, "proxy uses its own callback");
+        registers(output);
+    }
+    expect(unhook(address(capacity - 1)), "release last slot");
+    test_call_dart_at(&output, 2, 3, address(capacity - 1), 1.5);
+    expect(output.result == 1, "release restores original entry");
+    size_t reused_calls = 0;
+    expect(hook(address(capacity), [&](HookContext&) { ++reused_calls; }), "reuse last slot");
+    test_call_dart_at(&output, 2, 3, address(capacity), 1.5);
+    expect(output.result == 1 && reused_calls == 1, "reused slot dispatches and runs original");
+    expect(unhook(address(capacity)), "release reused slot");
+    for (size_t i = 0; i + 1 < capacity; ++i) expect(unhook(address(i)), "release slots");
+    expect(hook_count() == 0, "no hooks remain active");
     test_call_dart(&output, 2, 3, 1.5);
     expect(output.result == 5, "original behavior restored");
     munmap(code, size);

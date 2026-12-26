@@ -4,6 +4,19 @@ project(puredart VERSION 0.1.0 LANGUAGES C CXX)
 option(PUREDART_BUILD_TESTS "Build puredart host unit tests" ${PROJECT_IS_TOP_LEVEL})
 option(PUREDART_ENABLE_RUNTIME_HOOKS "Build the Dart AOT hook adapter" ON)
 
+if(PUREDART_ENABLE_RUNTIME_HOOKS)
+    set(PUREDART_HOOK_CAPACITY 64 CACHE STRING "Number of Dart AOT hooks (1–128)")
+    if(NOT PUREDART_HOOK_CAPACITY MATCHES "^[1-9][0-9]?[0-9]?$" OR PUREDART_HOOK_CAPACITY GREATER 128)
+        message(FATAL_ERROR "PUREDART_HOOK_CAPACITY must be an integer from 1 to 128")
+    endif()
+    set(PUREDART_HOOK_SLOT_LIST "")
+    math(EXPR PUREDART_LAST_SLOT "${PUREDART_HOOK_CAPACITY} - 1")
+    foreach(slot RANGE ${PUREDART_LAST_SLOT})
+        string(APPEND PUREDART_HOOK_SLOT_LIST "PUREDART_HOOK_SLOT(${slot})\n")
+    endforeach()
+    configure_file(src/hook_slots.inc.in generated/hook_slots.inc @ONLY)
+endif()
+
 set(PUREDART_SOURCES
     src/meta.cpp
     src/vm.cpp
@@ -51,6 +64,7 @@ set_target_properties(puredart_core PROPERTIES
 
 if(PUREDART_ENABLE_RUNTIME_HOOKS)
     target_link_libraries(puredart_core PRIVATE purenative::core)
+    target_include_directories(puredart_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 endif()
 
 if(ANDROID)
@@ -97,13 +111,15 @@ if(PUREDART_BUILD_TESTS AND NOT ANDROID)
     find_program(PUREDART_CLANG NAMES clang)
     find_program(PUREDART_LLVM_READELF NAMES llvm-readelf)
     find_program(PUREDART_LLVM_OBJDUMP NAMES llvm-objdump)
-    if(PUREDART_CLANG AND PUREDART_LLVM_READELF AND PUREDART_LLVM_OBJDUMP)
+    if(PUREDART_ENABLE_RUNTIME_HOOKS AND PUREDART_CLANG AND PUREDART_LLVM_READELF AND PUREDART_LLVM_OBJDUMP)
         add_test(NAME puredart_arm64_cfi
             COMMAND ${CMAKE_COMMAND}
                 -DCLANG=${PUREDART_CLANG}
                 -DLLVM_READELF=${PUREDART_LLVM_READELF}
                 -DLLVM_OBJDUMP=${PUREDART_LLVM_OBJDUMP}
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/src/hook_arm64.S
+                -DINCLUDE=${CMAKE_CURRENT_BINARY_DIR}/generated
+                -DCAPACITY=${PUREDART_HOOK_CAPACITY}
                 -DOBJECT=${CMAKE_CURRENT_BINARY_DIR}/hook_arm64_cfi_test.o
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_arm64_cfi.cmake)
         add_test(NAME puredart_arm64_scs_guard

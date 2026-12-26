@@ -100,7 +100,11 @@ also logs whether the hook was installed.
 
 The callback runs before the Dart function. `set_arg()` changes x0..x7.
 `set_return()` or `set_fp_return()` skips the function; otherwise execution
-continues through the original trampoline. There are 16 reusable hook slots.
+continues through the original trampoline. The default is 64 reusable hook
+slots. Configure `PUREDART_HOOK_CAPACITY` in CMake to set a limit from 1 to 128.
+`hook_capacity()` reports that limit and `hook_count()` reports installed hooks.
+`hook()` returns false for duplicate addresses or a full table. Successful
+removal frees the slot for reuse.
 
 Dart calling conventions vary by target. Inspect the generated assembly to
 choose registers and distinguish boxed values, such as Smi, from unboxed
