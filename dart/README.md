@@ -329,20 +329,23 @@ target executes an instrumented `ret`.
 
 The ARM64 AOT integration tests in `dart/managed/test` check entry and return
 scope identity, recursive and nested calls, GC in the target, skip, and
-exception propagation across isolates. From that directory, generate the
-snapshot on an ARM64 Dart SDK:
+exception propagation across isolates. After confirmed return hooks, the
+fixture uses the mutation dispatcher to write a reference and insert and
+remove Map entries on the returned root. It checks the field and Map contents
+after further collections. From that directory, generate the snapshot on an
+ARM64 Dart SDK:
 
 ```sh
 dart compile aot-snapshot --save-debugging-info=rooted_hook_test.debug \
   -o rooted_hook_test.aot rooted_hook_test.dart
 ```
 
-Build `rooted_hook.cpp` and `dart/tests/meta_fixture.cpp` into a shared library
-linked to the ARM64 adapter. Run the snapshot with `dartaotruntime`, giving it
-the native library path and the hexadecimal start and end file offsets of
-`rootedHookTarget`. Use the matching DWARF range and executable `PT_LOAD`
-segment to translate the virtual addresses to file offsets. The fixture
-installs the hooks before launching the worker isolates.
+Build `rooted_hook.cpp`, `bridge.cpp` and `dart/tests/meta_fixture.cpp` into a
+shared library linked to the ARM64 adapter. Run the snapshot with
+`dartaotruntime`, giving it the native library path and the hexadecimal start
+and end file offsets of `rootedHookTarget`. Use the matching DWARF range and
+executable `PT_LOAD` segment to translate the virtual addresses to file
+offsets. The fixture installs the hooks before launching the worker isolates.
 
 ## Metadata options
 

@@ -8,11 +8,24 @@ typedef _RunNative = Handle Function(_Body, Handle, Int32, Int32, Bool);
 typedef _Run = Object? Function(_Body, Object?, int, int, bool);
 typedef _InstallNative = Bool Function(Int64, Int64);
 typedef _Install = bool Function(int, int);
+typedef _Dispatch = Pointer<NativeFunction<MutationDispatch>>;
+typedef _MutationNative =
+    Handle Function(_Dispatch, Int32, IntPtr, Handle, Handle, Handle);
+typedef _Mutation =
+    Object? Function(_Dispatch, int, int, Object?, Object?, Object?);
 
 final class _Root {
   final String name;
+  final entries = <String, _Payload>{};
+  _Payload? field;
 
   _Root(this.name);
+}
+
+final class _Payload {
+  final String id;
+
+  _Payload(this.id);
 }
 
 void _check(bool result, String label) {
@@ -30,9 +43,16 @@ int rootedHookTarget(int depth, bool fail) {
 }
 
 void _exercise(String library, String name) {
-  final run = DynamicLibrary.open(
-    library,
-  ).lookupFunction<_RunNative, _Run>('run_rooted_hook_test');
+  final native = DynamicLibrary.open(library);
+  final run = native.lookupFunction<_RunNative, _Run>('run_rooted_hook_test');
+  final mutation = native.lookupFunction<_MutationNative, _Mutation>(
+    'mutation_test',
+  );
+
+  Object? mutate(int op, Object receiver, Object key, Object? value) =>
+      withManagedMutations(
+        (dispatch) => mutation(dispatch, op, 0, receiver, key, value),
+      );
 
   T around<T>(
     _Root root,
@@ -65,11 +85,29 @@ void _exercise(String library, String name) {
     return receiver;
   }, 4, 4);
   _check(identical(result, root) && result.name == name, 'outer root identity');
+
+  // The FFI runner has checked the return hooks and released their scope.
+  // Mutate the returned root at a regular FFI boundary, after the collections
+  // inside the target. Only the destination retains each stored payload.
+  final field = ManagedField<_Root, _Payload>((receiver, value) {
+    receiver.field = value;
+  });
+  mutate(0, result, field, _Payload('$name-field'));
+  mutate(3, result.entries, 'kept', _Payload('$name-kept'));
+  mutate(3, result.entries, 'removed', _Payload('$name-removed'));
+
   _check(
     around(root, (_) => rootedHookTarget(3, false), 1, 0, skip: true) == 0,
     'skipped body and post',
   );
-  _check(rootedHookTarget(0, false) == 250000, 'unscoped call after the FFI call');
+  _check(rootedHookTarget(0, false) == 250000, 'collect after the writes');
+  _check(root.field?.id == '$name-field', 'barrier preserves the new field');
+  _check(root.entries['kept']?.id == '$name-kept', 'insert survives collection');
+  final removed = mutate(4, result.entries, 'removed', null) as _Payload;
+  _check(removed.id == '$name-removed', 'delete returns the inserted reference');
+  _check(rootedHookTarget(0, false) == 250000, 'collect after deletion');
+  _check(root.entries.keys.single == 'kept', 'deletion leaves the other entry');
+  _check(root.entries['kept']?.id == '$name-kept', 'other entry survives GC');
 }
 
 Future<void> main(List<String> args) async {
@@ -87,4 +125,5 @@ Future<void> main(List<String> args) async {
   ]);
   _exercise(library, 'main');
   print('PASS Dart rooted entry and post hooks across GC, exceptions and isolates');
+  print('PASS Dart post-hook reference write, Map insertion and Map deletion');
 }
