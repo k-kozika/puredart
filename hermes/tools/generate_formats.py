@@ -126,6 +126,11 @@ def generate(source_root, output):
             "commit": pin["commit"],
             "ret_opcode": next(i for i, (n, _) in enumerate(opcodes) if n == "Ret"),
             "opcode_count": len(opcodes),
+            "parent_environment_opcode": next(
+                (i for i, (n, _) in enumerate(opcodes) if n == "GetParentEnvironment"),
+                None,
+            ),
+            "call_opcode": next(i for i, (n, _) in enumerate(opcodes) if n == "Call"),
         }
     lines.append("inline Format format(uint32_t v) { switch(v) {")
     for v in pins:

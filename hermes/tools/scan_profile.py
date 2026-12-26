@@ -11,7 +11,8 @@ import sys
 import tempfile
 from zipfile import BadZipFile, ZipFile
 
-from profile_fields import PROFILE_FIELDS
+from profile_fields import PROFILE_FIELDS, profile_header
+from runtime_profile import COMPLETE_VERSIONS, resolve_profile
 from toolchains import format_pins
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -254,7 +255,7 @@ def ret_loads(words, first, stop):
     return matches
 
 
-def scan(path, version):
+def scan(path, version, *, complete=False):
     pin = format_pins().get(version)
     if pin is None:
         raise ValueError(f"unsupported HBC version {version}")
@@ -404,7 +405,7 @@ def scan(path, version):
         status = "candidate"
         diagnostic = "one table and Ret sequence matched"
         observed.update(("dispatch_table_rva", "ret_handler_rva"))
-    return {
+    report = {
         "status": status,
         "diagnostic": diagnostic,
         "build_id": build_id,
@@ -418,9 +419,30 @@ def scan(path, version):
             key for key in PROFILE_FIELDS if key not in observed
         ],
     }
+    if complete:
+        try:
+            report["profile"], report["profile_evidence"] = resolve_profile(
+                report, code, relative, pin
+            )
+            report["unverified_profile_fields"] = []
+        except ValueError as error:
+            report["profile_error"] = str(error)
+    return report
 
 
-def scan_apk(path, elf_entry, hbc_entry):
+def scan_complete_elf(path):
+    reports = [scan(path, version, complete=True) for version in COMPLETE_VERSIONS]
+    matching = [report for report in reports if "profile" in report]
+    if len(matching) == 1:
+        return matching[0]
+    return {
+        "status": "ambiguous" if matching else "unresolved",
+        "profile_error": "expected exactly one complete profile",
+        "version_reports": reports,
+    }
+
+
+def scan_apk(path, elf_entry, hbc_entry, *, complete=False):
     with ZipFile(path) as apk:
         if elf_entry is None:
             entries = [
@@ -444,7 +466,7 @@ def scan_apk(path, elf_entry, hbc_entry):
             elf_path = Path(work) / "hermes.so"
             with apk.open(elf_entry) as src, elf_path.open("wb") as dst:
                 shutil.copyfileobj(src, dst)
-            return scan(elf_path, version)
+            return scan(elf_path, version, complete=complete)
 
 
 def main():
@@ -459,20 +481,47 @@ def main():
     p.add_argument(
         "--hbc-entry", help="override assets/index.android.bundle in the APK"
     )
+    p.add_argument(
+        "--emit-profile",
+        type=Path,
+        metavar="OUTPUT.json",
+        help="require a complete profile and write JSON and a C++ header",
+    )
     args = p.parse_args()
+    output = args.emit_profile
+    if output is not None:
+        if output.suffix != ".json":
+            p.error("--emit-profile requires a .json path")
+        inputs = {path.resolve() for path in (args.input, args.hbc) if path}
+        if inputs.intersection((output.resolve(), output.with_suffix(".h").resolve())):
+            p.error("profile output must not overwrite the ELF, APK or HBC input")
     try:
         if args.input.suffix.lower() == ".apk":
             if args.version or args.hbc:
                 p.error("APK input uses the HBC header inside the APK")
-            report = scan_apk(args.input, args.elf_entry, args.hbc_entry)
+            report = scan_apk(
+                args.input, args.elf_entry, args.hbc_entry, complete=output is not None
+            )
         else:
-            if args.elf_entry or args.hbc_entry or not (args.version or args.hbc):
-                p.error("ELF input requires --version or --hbc")
+            if args.elf_entry or args.hbc_entry:
+                p.error("APK entry options require APK input")
+            if output is None and not (args.version or args.hbc):
+                p.error("ELF input requires --version, --hbc or --emit-profile")
             version = args.version
             if args.hbc:
                 with args.hbc.open("rb") as bundle:
                     version = hbc_version(bundle)
-            report = scan(args.input, version)
+            report = (
+                scan_complete_elf(args.input)
+                if version is None
+                else scan(args.input, version, complete=output is not None)
+            )
+        if output is not None and "profile" in report:
+            profile = report["profile"]
+            output.with_suffix(".h").write_text(
+                profile_header(profile, "generated_profile")
+            )
+            output.write_text(json.dumps(profile, indent=2) + "\n")
     except (
         OSError,
         ELFError,
@@ -483,6 +532,8 @@ def main():
     ) as error:
         p.exit(1, f"{p.prog}: {error}\n")
     print(json.dumps(report, indent=2))
+    if output is not None:
+        return 0 if "profile" in report else 1
     return 0 if report["status"] == "candidate" else 1
 
 

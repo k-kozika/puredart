@@ -165,12 +165,44 @@ A zero exit code means the scanner found one table with one supported Ret
 instruction sequence. With multiple candidates, a missing match, or an
 unsupported input, the command exits nonzero. The JSON report lists any
 detected candidates and fields that still need verification. In particular,
-the frame and IP registers at the load sites require separate verification at
-handler entry. Internal functions, object offsets and ABI details still need
-independent evidence before building a profile for `install(module, profile)`.
+the frame and IP registers at the load sites require verification at handler
+entry before use by the runtime adapter.
 The scanner expects little-endian ARM64 ELF and the computed-goto interpreter.
 Optimizations that separate table address materialization from the dispatch block
 or change the Ret sequence can require additional patterns.
+
+### Generate a complete profile from stripped ELF
+
+```sh
+uv run --locked python hermes/tools/scan_profile.py app.apk --emit-profile profile.json
+uv run --locked python hermes/tools/scan_profile.py libhermesvm.so --emit-profile profile.json
+```
+
+For recognized builds, the command writes the full `RuntimeProfile` as JSON
+and writes `profile.h` with a `generated_profile()` function. Supply its result
+to `plan.install(module, generated_profile())`. With a standalone ELF, the
+command requires exactly one supported bytecode layout to match. `--hbc` or
+`--version` can constrain the search. Failed checks return a nonzero exit
+status and leave output files untouched. The JSON report on stdout identifies
+the failure or lists the instructions and calls that supported the profile.
+
+Complete generation supports the reviewed Android ARM64 release code shapes
+from `com.facebook.hermes:hermes-android:250829098.0.19` and
+`260318099.0.9`. The matcher uses function-body fingerprints that omit
+linker address immediates, plus the ASCII registration call chain and the
+interpreter's Ret, Call and GetParentEnvironment handlers. All addresses,
+member offsets and entry instructions come from the input. The Build ID
+is carried into the generated profile for runtime identity checks. Profile
+generation uses no symbol, debug information, or Build ID catalog. Compiler
+and VM changes that alter a reviewed instruction sequence are rejected.
+HBC 96/97 and other HBC 98/99 code shapes can still use the diagnostic scan.
+
+The ARM64 runtime harness was exercised against the generated profiles with the
+checked-in HBC fixtures, including numeric returns, ASCII string replacement
+and preserved HBC bytes. ARM64 emulation ran the release ELF from HBC 98 Maven
+builds `250829098.0.18` and `250829098.0.19`. The generated HBC 99 profile for
+`260318099.0.9` was compared with the symbol/DWARF extractor. Runtime testing
+of that version requires an Android process with an initialized Java VM.
 
 The stripped-ELF fixture tests use the NDK LLVM tools on `PATH`.
 

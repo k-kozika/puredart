@@ -10,6 +10,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "tools"
 sys.path.insert(0, str(TOOLS))
+from runtime_profile import branch_target, fingerprint
 from scan_profile import ElfImage, format_pins, scan
 
 
@@ -50,6 +51,21 @@ def fixture_assembly(version, *, tables=1, clobber=False):
         lines.extend(['.section .data.rel.ro,"aw",%progbits', ".balign 8", table + ":"])
         lines.extend(f".xword {handler}" for handler in handlers)
     return "\n".join(lines) + "\n"
+
+
+class FingerprintTests(unittest.TestCase):
+    def test_external_addresses_are_normalized(self):
+        a = (0x94000040, 0x90000004, 0x91000484, 0xD65F03C0)
+        b = (0x94000140, 0xB0000004, 0x91001484, 0xD65F03C0)
+        self.assertEqual(fingerprint(a), fingerprint(b))
+        self.assertNotEqual(branch_target(0x1000, a[0]), branch_target(0x1000, b[0]))
+
+    def test_internal_control_flow_and_field_offsets_are_preserved(self):
+        body = (0x14000002, 0xF9400C20, 0xD65F03C0)
+        self.assertNotEqual(fingerprint(body), fingerprint((0x14000001, *body[1:])))
+        self.assertNotEqual(
+            fingerprint(body), fingerprint((body[0], 0xF9401020, body[2]))
+        )
 
 
 @unittest.skipUnless(
@@ -135,6 +151,32 @@ class StrippedElfTests(unittest.TestCase):
         self.assertEqual(report["status"], "unresolved")
         self.assertFalse(report["candidates"])
         self.assertIn("expected table length", report["rejected_tables"][0]["reason"])
+
+    def test_incomplete_profile_preserves_outputs(self):
+        _, stripped = self.build(99)
+        output = self.work / "profile.json"
+        output.write_text("previous JSON")
+        output.with_suffix(".h").write_text("previous header")
+        result = subprocess.run(
+            [
+                sys.executable,
+                TOOLS / "scan_profile.py",
+                stripped,
+                "--version",
+                "99",
+                "--emit-profile",
+                output,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        report = json.loads(result.stdout)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(report["status"], "candidate")
+        self.assertIn("profile_error", report)
+        self.assertNotIn("profile", report)
+        self.assertEqual(output.read_text(), "previous JSON")
+        self.assertEqual(output.with_suffix(".h").read_text(), "previous header")
 
     def test_apk_cli_is_read_only(self):
         _, stripped = self.build(99)

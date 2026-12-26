@@ -1,5 +1,7 @@
 """RuntimeProfile aggregate field order; independent of JSON key ordering."""
 
+import json
+
 PROFILE_FIELDS = (
     "build_id",
     "hbc_version",
@@ -37,8 +39,12 @@ def validate_profile(profile):
             continue
         value = profile[key]
         if key == "build_id":
-            if not (isinstance(value, str) and value and len(value) % 2 == 0
-                    and all(c in "0123456789abcdef" for c in value)):
+            if not (
+                isinstance(value, str)
+                and value
+                and len(value) % 2 == 0
+                and all(c in "0123456789abcdef" for c in value)
+            ):
                 errors.append(f"{key}: expected nonempty lowercase hexadecimal bytes")
         elif key in ("factory_sret", "lazy_has_runtime"):
             if type(value) is not bool:
@@ -63,3 +69,12 @@ def validate_profile(profile):
             errors.append(f"{key}: missing instruction")
     if errors:
         raise ValueError("invalid RuntimeProfile:\n" + "\n".join(errors))
+
+
+def profile_header(profile, function):
+    validate_profile(profile)
+    fields = ", ".join(json.dumps(profile[field]) for field in PROFILE_FIELDS)
+    return (
+        '#pragma once\n#include "purehermes/purehermes.h"\n'
+        f"inline purehermes::RuntimeProfile {function}() {{ return {{{fields}}}; }}\n"
+    )
