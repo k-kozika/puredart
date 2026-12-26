@@ -3,6 +3,28 @@ import 'dart:ffi';
 /// The ABI of the dispatcher borrowed by puredart::managed::Mutations.
 typedef MutationDispatch = Handle Function(Uint32, IntPtr, Handle, Handle, Handle);
 
+/// The ABI of the Dart body borrowed by puredart::managed::RootedInvocation.
+typedef RootedBody = Handle Function(Handle);
+
+/// Runs [body] with an application-selected [root] through a synchronous,
+/// non-leaf FFI call. Native code must invoke the callback once on the
+/// same thread and return its handle unchanged, including on Dart errors.
+/// Both handles and the callback pointer are borrowed until the call returns.
+T withRootedInvocation<R, T>(
+  R root,
+  T Function(R root) body,
+  Object? Function(Pointer<NativeFunction<RootedBody>> body, R root) invoke,
+) {
+  final callable = NativeCallable<RootedBody>.isolateLocal(
+    (Object? value) => body(value as R),
+  );
+  try {
+    return invoke(callable.nativeFunction, root) as T;
+  } finally {
+    callable.close();
+  }
+}
+
 /// An AOT-visible setter selected by the application for an instance field.
 final class ManagedField<R extends Object, V> {
   final void Function(R receiver, V value) _set;

@@ -10,6 +10,36 @@ namespace puredart::managed {
 using Handle = ::_Dart_Handle*;
 using Mutate = Handle (*)(uint32_t operation, intptr_t index, Handle receiver,
                          Handle key, Handle value);
+using RootedBody = Handle (*)(Handle root);
+
+// Bridge a synchronous, non-leaf Dart FFI call back to its owning isolate.
+// The FFI handle roots the object while the Dart body executes. Raw hooks
+// on that thread can use current() to correlate observations without reading
+// the handle or entering Dart. The scope and its state are borrowed.
+class RootedInvocation {
+public:
+    static Handle run(RootedBody body, Handle root, void* state = nullptr) {
+        const RootedInvocation invocation(state);
+        return body(root);
+    }
+
+    static const RootedInvocation* current() noexcept { return current_; }
+    void* state() const noexcept { return state_; }
+
+    RootedInvocation(const RootedInvocation&) = delete;
+    RootedInvocation& operator=(const RootedInvocation&) = delete;
+
+private:
+    explicit RootedInvocation(void* state) noexcept : state_(state), previous_(current_) {
+        current_ = this;
+    }
+
+    ~RootedInvocation() { current_ = previous_; }
+
+    void* const state_;
+    const RootedInvocation* const previous_;
+    inline static thread_local const RootedInvocation* current_ = nullptr;
+};
 
 // Borrow the dispatcher for the duration of the enclosing non-leaf FFI call.
 // Pass it handles from that call and invoke it on the same thread and isolate.

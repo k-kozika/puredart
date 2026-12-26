@@ -282,15 +282,67 @@ storage growth. Type, range and immutability errors follow the Dart API.
 
 Borrow the dispatcher and handles on the calling isolate for that FFI call.
 A raw register hook runs in generated Dart code and cannot reenter Dart
-through this API. For app-managed before/post code around a Dart call, keep
-the object in a Dart local or closure for the whole invocation. That reference
-is a GC root across the original call. A raw `vm::Object` remains a borrowed
-view tied to its hook callback.
+through this API.
 
 The integration test in `dart/managed/test` passes heap objects through
 native code, forces collections around and inside the setter, and checks
 reference retention, map growth and deletion, type checks, and immutable
 collections in real Dart AOT.
+
+### Keeping a reference across entry and return hooks
+
+When an app controls the Dart call site, wrap the target call in
+`withRootedInvocation(root, body, invoke)`. Declare `invoke` as a non-leaf FFI
+function with native signature `Handle Function(Pointer<NativeFunction<RootedBody>>, Handle)`.
+It passes the callback and root to `RootedInvocation::run()` and returns the
+result handle to Dart unchanged. The FFI root remains valid during collections
+inside the target. The Dart `body` receives the same managed object.
+
+```cpp
+extern "C" puredart::managed::Handle run_rooted(
+    puredart::managed::RootedBody body, puredart::managed::Handle root) {
+    return puredart::managed::RootedInvocation::run(body, root);
+}
+```
+
+After looking up `run_rooted` as `runRooted`, call
+`withRootedInvocation(root, (receiver) => target(receiver), runRooted)`.
+
+An entry or return hook can read `RootedInvocation::current()` to identify
+the active wrapper on its thread. To exchange native observations, the FFI
+function can provide a pointer to a native state object as the third argument
+to `run()`. The hooks access it through `current()->state()` when a scope is
+present. Compile the FFI function and the callbacks that share its scope into
+the same native library. Every call nested under that wrapper sees the scope,
+including recursion. An inner wrapper temporarily installs its own scope.
+Both references to the native scope and its state expire when `run()` returns.
+Each wrapper is synchronous and has its own Dart FFI handle scope. If the
+body returns a `Future`, the native scope ends as soon as the `Future` returns.
+
+The caller supplies the root through FFI. A Dart register, a field loaded by a
+raw hook, and a `vm::Object` view are callback-scoped and cannot be promoted to
+FFI handles by the shim. Do any Dart reads or writes of the rooted object in
+managed Dart or through the mutation dispatcher at a non-leaf FFI boundary.
+Exceptions propagate as usual and the wrapper restores the previous scope
+when the FFI callback returns. Exact return hooks still run only when the
+target executes an instrumented `ret`.
+
+The ARM64 AOT integration tests in `dart/managed/test` check entry and return
+scope identity, recursive and nested calls, GC in the target, skip, and
+exception propagation across isolates. From that directory, generate the
+snapshot on an ARM64 Dart SDK:
+
+```sh
+dart compile aot-snapshot --save-debugging-info=rooted_hook_test.debug \
+  -o rooted_hook_test.aot rooted_hook_test.dart
+```
+
+Build `rooted_hook.cpp` and `dart/tests/meta_fixture.cpp` into a shared library
+linked to the ARM64 adapter. Run the snapshot with `dartaotruntime`, giving it
+the native library path and the hexadecimal start and end file offsets of
+`rootedHookTarget`. Use the matching DWARF range and executable `PT_LOAD`
+segment to translate the virtual addresses to file offsets. The fixture
+installs the hooks before launching the worker isolates.
 
 ## Metadata options
 
