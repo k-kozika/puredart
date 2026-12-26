@@ -41,6 +41,13 @@ class ProfileTests(unittest.TestCase):
             with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
                 validate_profile({**self.profile, key: value})
 
+    def test_optional_argument_layout(self):
+        profile = {**self.profile, "arguments": {"count_offset": -48, "this_offset": -72}}
+        validate_profile(profile)
+        for invalid in (None, {"count_offset": -48}, {"count_offset": -48, "this_offset": 8}):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "arguments"):
+                validate_profile({**self.profile, "arguments": invalid})
+
     def test_invalid_second_file_preserves_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)

@@ -171,6 +171,25 @@ The scanner expects little-endian ARM64 ELF and the computed-goto interpreter.
 Optimizations that separate table address materialization from the dispatch block
 or change the Ret sequence can require additional patterns.
 
+### Observing arguments at return
+
+For a profile with a verified `arguments` layout, opt in to primitive snapshots
+with the third argument to `on_return()`:
+
+```cpp
+plan.on_return({function_id}, [](purehermes::ReturnContext& context) {
+    const auto first = context.argument(0);
+    const auto receiver = context.this_value();
+}, purehermes::ReturnOptions{true});
+```
+
+`argument_count()` reports the number of explicit arguments at normal numeric
+return. Arguments and `this` are copied as Number, bool, null or undefined,
+with no VM pointers retained. Unsupported values and out-of-range indexes
+return an empty optional. The stripped-ELF tool verifies optional frame
+offsets from the `LoadParam` interpreter handler. A plan that requests these
+snapshots requires this extra evidence in its profile.
+
 ### Generate a complete profile from stripped ELF
 
 ```sh

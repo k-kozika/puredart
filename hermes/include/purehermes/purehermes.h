@@ -1,6 +1,9 @@
 #pragma once
 #include <functional>
 #include <memory>
+#include <optional>
+#include <variant>
+#include <vector>
 
 #include "purehermes/bytecode.h"
 
@@ -11,9 +14,24 @@ struct FunctionSelector {
 struct StringSelector {
     uint32_t id;
 };
+struct Undefined {};
+struct Null {};
+using PrimitiveValue = std::variant<Undefined, Null, bool, double>;
+
+struct ReturnOptions {
+    bool capture_arguments{};
+};
+
 class ReturnContext {
    public:
     double number() const noexcept { return result_; }
+    // These are copies of primitive values in the frame at normal return.
+    std::optional<size_t> argument_count() const noexcept { return argument_count_; }
+    std::optional<PrimitiveValue> argument(size_t index) const noexcept {
+        return index < arguments_.size() ? arguments_[index] : std::nullopt;
+    }
+    std::optional<PrimitiveValue> this_value() const noexcept { return this_; }
+
     void set_number(double value) noexcept {
         result_ = value;
         changed_ = true;
@@ -23,6 +41,9 @@ class ReturnContext {
     friend struct RuntimeAccess;
     double result_{};
     bool changed_{};
+    std::optional<size_t> argument_count_;
+    std::vector<std::optional<PrimitiveValue>> arguments_;
+    std::optional<PrimitiveValue> this_;
 };
 // ELF build-specific data, generated/verified offline; not selected by HBC alone.
 struct RuntimeProfile {
@@ -39,6 +60,9 @@ struct RuntimeProfile {
     int32_t closure_offset{};
     uint32_t function_codeblock_offset{};
     uint32_t module_runtime_offset{}, pointer_key_offset{};
+    struct ArgumentLayout {
+        int32_t count_offset{}, this_offset{};
+    } arguments{};
 };
 enum class InstallState { installed, unsupported, rejected, protection_error };
 struct InstallResult {
@@ -59,6 +83,7 @@ class HookPlan {
     // after successful installation; destroying HookPlan never live-unhooks.
     explicit HookPlan(Bundle bundle);
     HookPlan& on_return(FunctionSelector, std::function<void(ReturnContext&)>);
+    HookPlan& on_return(FunctionSelector, std::function<void(ReturnContext&)>, ReturnOptions);
     // Entire module string ID, including every shared use. UTF-8 ASCII initially.
     HookPlan& map_literal(StringSelector, std::string replacement);
     InstallResult install(HermesModule, const RuntimeProfile&) noexcept;

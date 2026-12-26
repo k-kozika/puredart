@@ -5,7 +5,8 @@
     "ret_opcode": 92,
     "opcode_count": 192,
     "parent_environment_opcode": null,
-    "call_opcode": 79
+    "call_opcode": 79,
+    "load_param_opcode": 108
   },
   "97": {
     "repository": "https://github.com/facebook/hermes",
@@ -13,7 +14,8 @@
     "ret_opcode": 104,
     "opcode_count": 197,
     "parent_environment_opcode": 42,
-    "call_opcode": 93
+    "call_opcode": 93,
+    "load_param_opcode": 116
   },
   "98": {
     "repository": "https://github.com/facebook/hermes",
@@ -21,7 +23,8 @@
     "ret_opcode": 118,
     "opcode_count": 219,
     "parent_environment_opcode": 52,
-    "call_opcode": 106
+    "call_opcode": 106,
+    "load_param_opcode": 137
   },
   "99": {
     "repository": "https://github.com/facebook/hermes",
@@ -29,6 +32,7 @@
     "ret_opcode": 118,
     "opcode_count": 220,
     "parent_environment_opcode": 52,
-    "call_opcode": 106
+    "call_opcode": 106,
+    "load_param_opcode": 137
   }
 }

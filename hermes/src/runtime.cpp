@@ -21,6 +21,7 @@ struct HookPlan::Impl {
     struct Hook {
         uint32_t id;
         std::function<void(ReturnContext&)> callback;
+        ReturnOptions options;
     };
     std::vector<Hook> hooks;
     std::vector<std::pair<uint32_t, std::string>> strings;
@@ -29,6 +30,10 @@ struct HookPlan::Impl {
 };
 HookPlan::HookPlan(Bundle b) : impl_(std::make_shared<Impl>(std::move(b))) {}
 HookPlan& HookPlan::on_return(FunctionSelector s, std::function<void(ReturnContext&)> fn) {
+    return on_return(s, std::move(fn), {});
+}
+HookPlan& HookPlan::on_return(FunctionSelector s, std::function<void(ReturnContext&)> fn,
+                              ReturnOptions options) {
     if (impl_->sealed) throw std::logic_error("plan already installed");
     const auto& f = impl_->bundle.function(s.id);
     if (f.kind != 0)
@@ -36,7 +41,7 @@ HookPlan& HookPlan::on_return(FunctionSelector s, std::function<void(ReturnConte
     if (!fn || f.returns.empty()) throw std::invalid_argument("callback or return sites missing");
     for (auto& h : impl_->hooks)
         if (h.id == s.id) throw std::invalid_argument("duplicate function hook");
-    impl_->hooks.push_back({s.id, std::move(fn)});
+    impl_->hooks.push_back({s.id, std::move(fn), options});
     return *this;
 }
 HookPlan& HookPlan::map_literal(StringSelector s, std::string text) {
@@ -107,6 +112,25 @@ bool mapped(uintptr_t p, size_t n, int* protection = nullptr) {
         }
     fclose(f);
     return found;
+}
+bool supported_arguments(const RuntimeProfile::ArgumentLayout& layout) {
+    return layout.count_offset <= -8 && layout.count_offset >= -256 &&
+        layout.count_offset % 8 == 0 && layout.this_offset >= -256 &&
+        layout.this_offset < layout.count_offset && layout.this_offset % 8 == 0;
+}
+std::optional<PrimitiveValue> primitive_value(uint64_t bits) {
+    // HV64 layouts for the checked Android ARM64 interpreter shapes.
+    switch (bits) {
+        case 0xfffa000000000000ULL: return Undefined{};
+        case 0xfffa800000000000ULL: return Null{};
+        case 0xfffb000000000000ULL: return false;
+        case 0xfffb400000000000ULL: return true;
+        default: break;
+    }
+    if (bits >= 0xfff9000000000000ULL) return std::nullopt;
+    double value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
 }
 uint32_t hash(AsciiRef s) {
     uint32_t h = 0;
@@ -277,6 +301,29 @@ struct RuntimeAccess {
         }
         reinterpret_cast<void (*)(void*)>(s.destructor)(module);
     }
+    static void snapshot_arguments(ReturnContext& context, uintptr_t frame,
+                                   const RuntimeProfile::ArgumentLayout& layout) {
+        const auto this_distance = static_cast<uintptr_t>(-layout.this_offset);
+        if (frame < this_distance) return;
+        const auto count_address = frame - static_cast<uintptr_t>(-layout.count_offset);
+        if (!mapped(count_address, sizeof(uint32_t))) return;
+        uint32_t count;
+        memcpy(&count, reinterpret_cast<const void*>(count_address), sizeof(count));
+        const auto this_address = frame - this_distance;
+        const auto bytes = size_t(count) * sizeof(uint64_t);
+        if (this_address < bytes || !mapped(this_address - bytes, bytes + sizeof(uint64_t)))
+            return;
+        const auto copy_value = [](uintptr_t address) {
+            uint64_t bits;
+            memcpy(&bits, reinterpret_cast<const void*>(address), sizeof(bits));
+            return primitive_value(bits);
+        };
+        context.arguments_.reserve(count);
+        context.this_ = copy_value(this_address);
+        for (size_t i = 1; i <= count; ++i)
+            context.arguments_.push_back(copy_value(this_address - i * sizeof(uint64_t)));
+        context.argument_count_ = count;
+    }
     static uintptr_t dispatch(uint64_t* regs, size_t index) noexcept {
         auto& s = slots()[index];
         if (in_callback) return s.base + s.profile.ret_handler_rva;
@@ -307,8 +354,11 @@ struct RuntimeAccess {
                     if (*value >= 0xfff9000000000000ULL) continue;  // HV64 numeric tag contract.
                     ReturnContext context;
                     memcpy(&context.result_, value, 8);
-                    const auto* callback = &s.plan->hooks[b.hook].callback;
+                    const auto& hook = s.plan->hooks[b.hook];
                     lock.unlock();
+                    if (hook.options.capture_arguments)
+                        snapshot_arguments(context, frame, s.profile.arguments);
+                    const auto* callback = &hook.callback;
                     in_callback = true;
                     try {
                         (*callback)(context);
@@ -366,6 +416,9 @@ InstallResult HookPlan::install(HermesModule module, const RuntimeProfile& p) no
             return {InstallState::rejected, "VM build ID, ABI or HBC mismatch"};
         if (impl_->hooks.empty() && impl_->strings.empty())
             return {InstallState::rejected, "empty hook plan"};
+        for (const auto& hook : impl_->hooks)
+            if (hook.options.capture_arguments && !supported_arguments(p.arguments))
+                return {InstallState::rejected, "profile lacks a verified argument layout"};
         std::lock_guard<std::mutex> lock(RuntimeAccess::mutex());
         auto& slots = RuntimeAccess::slots();
         size_t i = 0;

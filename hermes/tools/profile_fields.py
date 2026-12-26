@@ -67,14 +67,40 @@ def validate_profile(profile):
             errors.append(f"{key}: outside uint32 range")
         elif key.endswith("_instruction") and not value:
             errors.append(f"{key}: missing instruction")
+    if "arguments" in profile:
+        layout = profile["arguments"]
+        if (
+            not isinstance(layout, dict)
+            or set(layout) != {"count_offset", "this_offset"}
+            or any(type(value) is not int for value in layout.values())
+            or not -256 <= layout["this_offset"] < layout["count_offset"] <= -8
+            or any(value % 8 for value in layout.values())
+        ):
+            errors.append(
+                "arguments: expected aligned frame offsets for count and this"
+            )
     if errors:
         raise ValueError("invalid RuntimeProfile:\n" + "\n".join(errors))
 
 
-def profile_header(profile, function):
+def profile_initializer(profile, separator=", "):
     validate_profile(profile)
-    fields = ", ".join(json.dumps(profile[field]) for field in PROFILE_FIELDS)
+    fields = [json.dumps(profile[field]) for field in PROFILE_FIELDS]
+    if "arguments" in profile:
+        layout = profile["arguments"]
+        fields.append(
+            "{"
+            + separator.join(
+                str(layout[key]) for key in ("count_offset", "this_offset")
+            )
+            + "}"
+        )
+    return separator.join(fields)
+
+
+def profile_header(profile, function):
     return (
         '#pragma once\n#include "purehermes/purehermes.h"\n'
-        f"inline purehermes::RuntimeProfile {function}() {{ return {{{fields}}}; }}\n"
+        f"inline purehermes::RuntimeProfile {function}() "
+        f"{{ return {{{profile_initializer(profile)}}}; }}\n"
     )

@@ -5,7 +5,7 @@ import argparse
 import json
 import pathlib
 
-from profile_fields import PROFILE_FIELDS, validate_profile
+from profile_fields import profile_initializer, validate_profile
 
 
 def unique_fields(pairs):
@@ -31,16 +31,11 @@ def generate(directory, output):
             raise ValueError(f"{path}: {error}") from error
         build_id = profile["build_id"]
         if build_id in seen:
-            raise ValueError(f"{path}: duplicate build_id {build_id} in {seen[build_id]}")
-        seen[build_id] = path
-        lines.append(
-            "{"
-            + ",".join(
-                json.dumps(value) if isinstance(value, (str, bool)) else str(value)
-                for value in (profile[key] for key in PROFILE_FIELDS)
+            raise ValueError(
+                f"{path}: duplicate build_id {build_id} in {seen[build_id]}"
             )
-            + "},"
-        )
+        seen[build_id] = path
+        lines.append("{" + profile_initializer(profile, ",") + "},")
     lines.append("}; }")
     output.write_text("\n".join(lines) + "\n")
 

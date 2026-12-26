@@ -121,6 +121,28 @@ def layout_from_handlers(read, relative, pin, table, ret, loads):
     )
 
 
+def argument_offsets(read, relative, pin, table):
+    address = relative.get(table + 8 * pin["load_param_opcode"])
+    if address is None:
+        raise ValueError("missing LoadParam relocation")
+    words = read(address, 10)
+    if (
+        len(words) != 10
+        or words[0] != 0x39400B28
+        or words[1] & 0xFFE00FFF != 0xB8400389  # LDUR Wcount from frame
+        or words[2:8]
+        != (0x6B08013F, 0x54000143, 0x52800029, 0xCB080128, 0x39400729, 0x8B080F88)
+        or words[8] & 0xFFE00FFF != 0xF8400108  # LDUR value from indexed frame
+        or words[9] != 0xF8297B88
+    ):
+        raise ValueError("unsupported LoadParam argument sequence")
+    count = signed((words[1] >> 12) & 0x1FF, 9)
+    # LoadParam computes frame + 8 * (1 - parameter), then adds the
+    # immediate below. Parameter 0 is this and parameter 1 is argument 0.
+    this = 8 + signed((words[8] >> 12) & 0x1FF, 9)
+    return {"count_offset": count, "this_offset": this}, address
+
+
 def resolve_functions(signatures, code, read):
     locations = {}
     for name in ("factory", "map_string", "destructor"):
@@ -217,6 +239,12 @@ def resolve_profile(report, code, relative, pin):
         address, body = locations[field]
         profile[field + "_rva"] = address
         profile[instruction + "_instruction"] = body[0]
+    try:
+        profile["arguments"], evidence["load_param_rva"] = argument_offsets(
+            read, relative, pin, table
+        )
+    except ValueError as error:
+        evidence["arguments_unverified"] = str(error)
     validate_profile(profile)
     evidence.update(
         shape=name,
