@@ -1,10 +1,53 @@
 (function () {
   'use strict';
 
-  const { apply } = Reflect;
+  const { apply, get, set } = Reflect;
   const { defineProperty, getOwnPropertyDescriptor } = Object;
   const { hasOwnProperty } = Object.prototype;
   const { slice } = Array.prototype;
+
+  function wrapCall(target, before) {
+    if (typeof target !== 'function' || typeof before !== 'function') {
+      throw new TypeError('A function and a before callback are required');
+    }
+    return new Proxy(target, {
+      apply(original, receiver, args) {
+        let skipped = false;
+        let result;
+        before({
+          receiver,
+          args,
+          skip(value) {
+            skipped = true;
+            result = value;
+          },
+        });
+        return skipped ? result : apply(original, receiver, args);
+      },
+    });
+  }
+
+  function watchProperties(target, { read, write }) {
+    if ((read !== undefined && typeof read !== 'function') ||
+        (write !== undefined && typeof write !== 'function')) {
+      throw new TypeError('Property callbacks must be functions');
+    }
+    const handler = {};
+    if (read) {
+      handler.get = (object, key, receiver) => {
+        let value = get(object, key, receiver);
+        read({ key, receiver, value, replace(replacement) { value = replacement; } });
+        return value;
+      };
+    }
+    if (write) {
+      handler.set = (object, key, value, receiver) => {
+        write({ key, receiver, value, replace(replacement) { value = replacement; } });
+        return set(object, key, value, receiver);
+      };
+    }
+    return new Proxy(target, handler);
+  }
 
   function hookMethod(owner, key, observe) {
     if (typeof key !== 'string' && typeof key !== 'symbol') {
@@ -55,6 +98,8 @@
     };
   }
 
+  hookMethod.wrapCall = wrapCall;
+  hookMethod.watchProperties = watchProperties;
   if (typeof module === 'object' && module !== null && 'exports' in module) {
     module.exports = hookMethod;
   }

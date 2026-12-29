@@ -24,6 +24,12 @@ struct HookPlan::Impl {
         ReturnOptions options;
     };
     std::vector<Hook> hooks;
+    struct BeforeHook {
+        uint32_t id;
+        std::function<void(BeforeContext&)> callback;
+    };
+    std::vector<BeforeHook> before_hooks;
+    std::function<void(PropertyContext&)> property_hook;
     std::vector<std::pair<uint32_t, std::string>> strings;
     bool sealed = false;
     explicit Impl(Bundle b) : bundle(std::move(b)) {}
@@ -58,6 +64,29 @@ HookPlan& HookPlan::map_literal(StringSelector s, std::string text) {
     impl_->strings.emplace_back(s.id, std::move(text));
     return *this;
 }
+HookPlan& HookPlan::before(FunctionSelector s, std::function<void(BeforeContext&)> fn) {
+    if (impl_->sealed) throw std::logic_error("plan already installed");
+    const auto& function = impl_->bundle.function(s.id);
+    if (!fn || s.id == 0 || function.kind != 0 || function.generator ||
+        function.returns.empty())
+        throw std::invalid_argument("before hook requires an ordinary function with a Ret");
+    for (const auto& ins : function.instructions) {
+        if (ins.name == "SwitchImm" ||
+            ((!ins.name.empty() && ins.name[0] == 'J') && !ins.operands.empty() &&
+             int64_t(ins.offset) + ins.operands.front() == 0))
+            throw std::invalid_argument("function can branch to its entry");
+    }
+    for (const auto& hook : impl_->before_hooks)
+        if (hook.id == s.id) throw std::invalid_argument("duplicate before hook");
+    impl_->before_hooks.push_back({s.id, std::move(fn)});
+    return *this;
+}
+HookPlan& HookPlan::watch_properties(std::function<void(PropertyContext&)> fn) {
+    if (impl_->sealed) throw std::logic_error("plan already installed");
+    if (!fn || impl_->property_hook) throw std::invalid_argument("invalid property hook");
+    impl_->property_hook = std::move(fn);
+    return *this;
+}
 #ifndef PUREHERMES_ANDROID_RUNTIME
 InstallResult HookPlan::install(HermesModule, const RuntimeProfile&) noexcept {
     return {InstallState::unsupported, "runtime hooks require Android ARM64"};
@@ -74,7 +103,10 @@ InstallResult HookPlan::install(HermesModule, const RuntimeProfile&) noexcept {
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <map>
 #include <mutex>
+#include <unordered_map>
 namespace purehermes {
 namespace {
 struct AsciiRef {
@@ -131,6 +163,17 @@ std::optional<PrimitiveValue> primitive_value(uint64_t bits) {
     double value;
     memcpy(&value, &bits, sizeof(value));
     return value;
+}
+uint64_t primitive_bits(const PrimitiveValue& value) noexcept {
+    if (std::holds_alternative<Undefined>(value)) return 0xfffa000000000000ULL;
+    if (std::holds_alternative<Null>(value)) return 0xfffa800000000000ULL;
+    if (auto b = std::get_if<bool>(&value))
+        return *b ? 0xfffb400000000000ULL : 0xfffb000000000000ULL;
+    double number = std::get<double>(value);
+    if (std::isnan(number)) number = std::numeric_limits<double>::quiet_NaN();
+    uint64_t bits;
+    memcpy(&bits, &number, sizeof(bits));
+    return bits;
 }
 uint32_t hash(AsciiRef s) {
     uint32_t h = 0;
@@ -200,12 +243,23 @@ struct RuntimeAccess {
         uintptr_t ip;
         size_t hook;
     };
+    struct ExecutionBinding {
+        void* module;
+        void* codeblock;
+        uintptr_t start;
+        const Function* function;
+        const HookPlan::Impl::BeforeHook* before;
+    };
     struct Slot {
         std::shared_ptr<HookPlan::Impl> plan;
         RuntimeProfile profile;
         uintptr_t base{}, factory{}, symbol{}, destructor{}, lazy{}, handle{};
         std::vector<Binding> bindings;
-        std::vector<void*> modules;
+        std::unordered_map<uintptr_t, ExecutionBinding> execution;
+        std::multimap<std::pair<uintptr_t, uintptr_t>, ExecutionBinding> execution_by_ip;
+        std::unordered_map<void*, uintptr_t> modules;
+        std::array<uintptr_t, 256> handlers{};
+        std::vector<bool> distinct_bodies;
     };
     static std::array<Slot, 8>& slots() {
         static auto* a = new std::array<Slot, 8>;
@@ -215,24 +269,50 @@ struct RuntimeAccess {
         static auto* m = new std::mutex;
         return *m;
     }
+    static uintptr_t module_runtime(const Slot& s, const void* module) noexcept {
+        return *reinterpret_cast<const uintptr_t*>(
+            reinterpret_cast<uintptr_t>(module) + s.profile.module_runtime_offset);
+    }
     static void bind(size_t index, void* module, void* cb, const uint8_t* bc,
                      uint32_t id) noexcept {
         try {
             auto& s = slots()[index];
+            if (id >= s.plan->bundle.functions().size() || !bc || !cb) return;
             bool wanted = (id == 0 && !s.plan->strings.empty());
-            for (const auto& hook : s.plan->hooks) wanted = wanted || hook.id == id;
+            bool has_return_hook = false;
+            for (const auto& hook : s.plan->hooks) has_return_hook |= hook.id == id;
+            wanted |= has_return_hook;
+            const HookPlan::Impl::BeforeHook* before = nullptr;
+            for (const auto& hook : s.plan->before_hooks)
+                if (hook.id == id) before = &hook;
+            const bool wants_execution = before || bool(s.plan->property_hook) ||
+                (has_return_hook && !s.profile.function_codeblock_offset);
+            const bool execution = wants_execution &&
+                (s.distinct_bodies.empty() || s.distinct_bodies[id]);
+            wanted = wanted || execution;
             if (!wanted) return;
-            if (id >= s.plan->bundle.functions().size() || !bc) return;
             const auto& f = s.plan->bundle.function(id);
             const auto& bytes = s.plan->bundle.bytes();
             uintptr_t base = reinterpret_cast<uintptr_t>(bc) - f.offset;
-            // Full buffer identity, not just the source hash in the header.
-            if (!mapped(base, bytes.size()) ||
-                memcmp(reinterpret_cast<void*>(base), bytes.data(), bytes.size()))
-                return;
             std::lock_guard<std::mutex> lock(mutex());
-            if (std::find(s.modules.begin(), s.modules.end(), module) == s.modules.end())
-                s.modules.push_back(module);
+            const auto binding = s.modules.find(module);
+            if (binding == s.modules.end()) {
+                // Compare the entire immutable buffer once per matching RuntimeModule.
+                if (!mapped(base, bytes.size()) ||
+                    memcmp(reinterpret_cast<void*>(base), bytes.data(), bytes.size()))
+                    return;
+                s.modules.emplace(module, base);
+            } else if (binding->second != base) {
+                return;
+            }
+            if (execution) {
+                ExecutionBinding entry{module, cb, reinterpret_cast<uintptr_t>(bc), &f, before};
+                if (s.distinct_bodies.empty())
+                    s.execution.emplace(reinterpret_cast<uintptr_t>(cb), entry);
+                else
+                    s.execution_by_ip.emplace(
+                        std::make_pair(module_runtime(s, module), entry.start), entry);
+            }
             for (size_t h = 0; h < s.plan->hooks.size(); ++h)
                 if (s.plan->hooks[h].id == id)
                     for (auto offset : f.returns)
@@ -263,7 +343,7 @@ struct RuntimeAccess {
         auto& s = slots()[I];
         {
             std::lock_guard<std::mutex> lock(mutex());
-            if (std::find(s.modules.begin(), s.modules.end(), module) != s.modules.end())
+            if (s.modules.find(module) != s.modules.end())
                 for (const auto& v : s.plan->strings)
                     if (v.first == id) replacement = &v.second;
         }
@@ -296,8 +376,22 @@ struct RuntimeAccess {
             s.bindings.erase(std::remove_if(s.bindings.begin(), s.bindings.end(),
                                             [&](auto& b) { return b.module == module; }),
                              s.bindings.end());
-            s.modules.erase(std::remove(s.modules.begin(), s.modules.end(), module),
-                            s.modules.end());
+            for (auto it = s.execution.begin(); it != s.execution.end();) {
+                if (it->second.module == module) it = s.execution.erase(it);
+                else ++it;
+            }
+            for (auto it = s.execution_by_ip.begin(); it != s.execution_by_ip.end();) {
+                if (it->second.module == module) it = s.execution_by_ip.erase(it);
+                else ++it;
+            }
+            if (s.profile.dispatch.opcode_count) {
+                auto& pending = pending_properties();
+                pending.erase(std::remove_if(pending.begin(), pending.end(), [&](const auto& op) {
+                    return op.slot == &s && op.module == module &&
+                        s.execution_by_ip.count({op.runtime, op.entry_ip}) == 0;
+                }), pending.end());
+            }
+            s.modules.erase(module);
         }
         reinterpret_cast<void (*)(void*)>(s.destructor)(module);
     }
@@ -324,31 +418,200 @@ struct RuntimeAccess {
             context.arguments_.push_back(copy_value(this_address - i * sizeof(uint64_t)));
         context.argument_count_ = count;
     }
+    static uintptr_t codeblock(const Slot& s, void* module, uintptr_t frame) noexcept {
+        auto closure = *reinterpret_cast<const uint64_t*>(frame + s.profile.closure_offset);
+        if ((closure >> 48) != 0xffff) return closure;
+        auto cb = *reinterpret_cast<const uintptr_t*>(
+            (closure & 0x0000ffffffffffffULL) + s.profile.function_codeblock_offset);
+        if (s.profile.pointer_key_offset) {
+            auto runtime = *reinterpret_cast<const uintptr_t*>(
+                reinterpret_cast<uintptr_t>(module) + s.profile.module_runtime_offset);
+            cb ^= *reinterpret_cast<const uintptr_t*>(runtime + s.profile.pointer_key_offset);
+        }
+        return cb;
+    }
+    struct PendingProperty {
+        const Slot* slot;
+        uintptr_t runtime, frame, entry_ip, next_ip;
+        uint32_t body_size;
+        void* module;
+        void* codeblock;
+        uint64_t* value;
+        std::optional<uint64_t> restore;
+        PropertyContext context;
+    };
+    static std::vector<PendingProperty>& pending_properties() {
+        static thread_local std::vector<PendingProperty> pending;
+        return pending;
+    }
+    static void notify_property(const Slot& s, PropertyContext& context) {
+        in_callback = true;
+        try {
+            s.plan->property_hook(context);
+        } catch (...) {
+            context.replacement_.reset();
+        }
+        in_callback = false;
+    }
+    static uintptr_t dispatch_extended(Slot& s, uint64_t* regs, uintptr_t ip, uintptr_t frame) {
+        const auto runtime = regs[s.profile.dispatch.runtime_register];
+        const bool match_by_ip = !s.distinct_bodies.empty();
+        auto& pending = pending_properties();
+        for (auto it = pending.begin(); it != pending.end();) {
+            if (it->slot != &s || it->runtime != runtime || frame > it->frame) {
+                ++it;
+                continue;
+            }
+            const auto operation = *it;
+            it = pending.erase(it);
+            if (frame != operation.frame || ip <= operation.entry_ip ||
+                ip - operation.entry_ip >= operation.body_size ||
+                (!match_by_ip && codeblock(s, operation.module, frame) !=
+                    reinterpret_cast<uintptr_t>(operation.codeblock)))
+                continue;
+            if (operation.restore) {
+                // A pending write only holds an original primitive, never a heap reference.
+                *operation.value = *operation.restore;
+            } else if (ip == operation.next_ip) {
+                auto context = operation.context;
+                context.value_ = primitive_value(*operation.value);
+                notify_property(s, context);
+                if (context.replacement_) *operation.value = primitive_bits(*context.replacement_);
+            }
+        }
+
+        std::unique_lock<std::mutex> lock(mutex());
+        ExecutionBinding b;
+        if (match_by_ip) {
+            // The legacy interpreter may store a protected CodeBlock pointer.
+            // The factory gives us the bytecode address without reading it.
+            auto after = s.execution_by_ip.upper_bound({runtime, ip});
+            if (after == s.execution_by_ip.begin()) return 0;
+            const auto& entry = *std::prev(after);
+            if (entry.first.first != runtime) return 0;
+            b = entry.second;
+        } else {
+            const auto binding = s.execution.find(codeblock(s, nullptr, frame));
+            if (binding == s.execution.end()) return 0;
+            b = binding->second;
+        }
+        lock.unlock();
+        const auto& f = *b.function;
+        if (ip < b.start || ip - b.start >= f.size) return 0;
+        const auto offset = uint32_t(ip - b.start);
+        auto* locals = reinterpret_cast<uint64_t*>(frame);
+        if (b.before && offset == 0 &&
+            *reinterpret_cast<const uint64_t*>(frame + s.profile.dispatch.new_target_offset) ==
+                primitive_bits(Undefined{})) {
+            ReturnContext snapshot;
+            snapshot_arguments(snapshot, frame, s.profile.arguments);
+            if (snapshot.argument_count_) {
+                BeforeContext context;
+                context.arguments_ = std::move(snapshot.arguments_);
+                context.changes_.resize(context.arguments_.size());
+                context.this_ = snapshot.this_;
+                in_callback = true;
+                try {
+                    b.before->callback(context);
+                } catch (...) {
+                    in_callback = false;
+                    return 0;
+                }
+                in_callback = false;
+                if (context.skip_) {
+                    // Use a real Ret in the same CodeBlock so the VM owns the unwind.
+                    const auto ret = b.start + f.returns.front();
+                    auto reg = *reinterpret_cast<const uint8_t*>(ret + 1);
+                    if (reg < f.registers) {
+                        locals[reg] = primitive_bits(*context.skip_);
+                        regs[s.profile.ip_register] = ret;
+                        return s.base + s.profile.ret_handler_rva;
+                    }
+                }
+                auto* arguments = reinterpret_cast<uint64_t*>(frame + s.profile.arguments.this_offset);
+                for (size_t i = 0; i < context.changes_.size(); ++i)
+                    if (context.changes_[i])
+                        *(arguments - i - 1) = primitive_bits(*context.changes_[i]);
+            }
+        }
+        if (!s.plan->property_hook) return 0;
+        const auto ins = std::lower_bound(f.instructions.begin(), f.instructions.end(), offset,
+            [](const auto& instruction, uint32_t target) { return instruction.offset < target; });
+        if (ins == f.instructions.end() || ins->offset != offset) return 0;
+        const auto& name = ins->name;
+        const bool named_read = name.compare(0, 7, "GetById") == 0 ||
+            name.compare(0, 10, "TryGetById") == 0;
+        const bool named_write = name.compare(0, 7, "PutById") == 0 ||
+            name.compare(0, 10, "TryPutById") == 0;
+        const bool literal_index = name == "GetByIndex";
+        const bool read = named_read || literal_index || name == "GetByVal" ||
+            name == "GetByValWithReceiver";
+        const bool write = named_write || name == "PutByVal" ||
+            name == "PutByValLoose" || name == "PutByValStrict" ||
+            name == "PutByValWithReceiver";
+        if (!read && !write) return 0;
+        const auto next = ins + 1;
+        if (next == f.instructions.end() || next->name == "Catch") return 0;
+        const auto& op = ins->operands;
+        const bool named = named_read || named_write;
+        const auto value_index = size_t(op[read ? 0 : named ? 1 : 2]);
+        if (value_index >= f.registers) return 0;
+        PropertyContext context;
+        context.operation_ = read ? PropertyContext::Operation::read : PropertyContext::Operation::write;
+        context.function_ = f.id;
+        context.offset_ = offset;
+        if (named) {
+            context.string_id_ = uint32_t(op.back());
+        } else if (literal_index) {
+            context.key_ = double(op[2]);
+        } else {
+            const auto key_index = size_t(op[read ? 2 : 1]);
+            if (key_index >= f.registers) return 0;
+            context.key_ = primitive_value(locals[key_index]);
+        }
+        auto* value = locals + value_index;
+        PendingProperty operation{&s, runtime, frame, b.start, b.start + next->offset, f.size, b.module,
+                                  b.codeblock, value, std::nullopt, context};
+        if (read) {
+            pending.push_back(operation);
+        } else {
+            const auto original = *value;
+            context.value_ = primitive_value(original);
+            // The input register can also be the receiver or key. Preserve those operands.
+            context.replaceable_ = context.value_ && value_index != size_t(op[0]) &&
+                (named || value_index != size_t(op[1])) &&
+                (name != "PutByValWithReceiver" || value_index != size_t(op[3]));
+            notify_property(s, context);
+            if (context.replacement_) {
+                operation.restore = original;
+                pending.push_back(operation);
+                *value = primitive_bits(*context.replacement_);
+            }
+        }
+        return 0;
+    }
     static uintptr_t dispatch(uint64_t* regs, size_t index) noexcept {
         auto& s = slots()[index];
-        if (in_callback) return s.base + s.profile.ret_handler_rva;
+        const uintptr_t ip = regs[s.profile.ip_register], frame = regs[s.profile.frame_register];
+        const auto ret = s.base + s.profile.ret_handler_rva;
+        const auto handler = s.profile.dispatch.opcode_count ?
+            s.handlers[*reinterpret_cast<const uint8_t*>(ip)] : ret;
+        if (in_callback) return handler;
         try {
-            const uintptr_t ip = regs[s.profile.ip_register],
-                            frame = regs[s.profile.frame_register];
+            if (s.profile.dispatch.opcode_count)
+                if (auto target = dispatch_extended(s, regs, ip, frame)) return target;
+            if (handler != ret) return handler;
             std::unique_lock<std::mutex> lock(mutex());
             for (const auto& b : s.bindings)
                 if (b.ip == ip) {
                     // A shared instruction buffer does not imply shared function identity.
-                    uint64_t closure =
-                        *reinterpret_cast<const uint64_t*>(frame + s.profile.closure_offset);
-                    uintptr_t cb = closure;
-                    if ((closure >> 48) == 0xffff)
-                        cb = *reinterpret_cast<const uintptr_t*>(
-                            (closure & 0x0000ffffffffffffULL) +
-                            s.profile.function_codeblock_offset);
-                    if ((closure >> 48) == 0xffff && s.profile.pointer_key_offset) {
-                        auto rt = *reinterpret_cast<const uintptr_t*>(
-                            reinterpret_cast<uintptr_t>(b.module) +
-                            s.profile.module_runtime_offset);
-                        cb ^=
-                            *reinterpret_cast<const uintptr_t*>(rt + s.profile.pointer_key_offset);
+                    if (s.profile.function_codeblock_offset) {
+                        if (codeblock(s, b.module, frame) !=
+                            reinterpret_cast<uintptr_t>(b.codeblock)) continue;
+                    } else if (module_runtime(s, b.module) !=
+                               regs[s.profile.dispatch.runtime_register]) {
+                        continue;
                     }
-                    if (cb != reinterpret_cast<uintptr_t>(b.codeblock)) continue;
                     auto* value = reinterpret_cast<uint64_t*>(
                         frame + size_t(*reinterpret_cast<const uint8_t*>(ip + 1)) * 8);
                     if (*value >= 0xfff9000000000000ULL) continue;  // HV64 numeric tag contract.
@@ -376,7 +639,7 @@ struct RuntimeAccess {
         } catch (...) {
             in_callback = false;
         }
-        return s.base + s.profile.ret_handler_rva;
+        return handler;
     }
     template <size_t... I>
     static auto factories(bool owner, std::index_sequence<I...>) {
@@ -414,8 +677,23 @@ InstallResult HookPlan::install(HermesModule module, const RuntimeProfile& p) no
             p.frame_register > 30 || p.build_id.empty() ||
             module_at(module.base).build_id != p.build_id || module.build_id != p.build_id)
             return {InstallState::rejected, "VM build ID, ABI or HBC mismatch"};
-        if (impl_->hooks.empty() && impl_->strings.empty())
+        const bool binding_only = !p.function_codeblock_offset;
+        const bool extended = !impl_->before_hooks.empty() || bool(impl_->property_hook) ||
+            (binding_only && !impl_->hooks.empty());
+        if (!extended && impl_->hooks.empty() && impl_->strings.empty())
             return {InstallState::rejected, "empty hook plan"};
+        if (extended &&
+            (!p.dispatch.opcode_count || p.dispatch.opcode_count > 256 ||
+             p.dispatch.runtime_register > 30 || p.dispatch.runtime_register == 8 ||
+             p.dispatch.runtime_register == p.ip_register ||
+             p.dispatch.runtime_register == p.frame_register ||
+             p.ip_register == 8 || p.frame_register == 8 ||
+             p.dispatch.new_target_offset >= 0 ||
+             p.dispatch.new_target_offset < -256 || p.dispatch.new_target_offset % 8 ||
+             !p.dispatch.fingerprint || !supported_arguments(p.arguments)))
+            return {InstallState::unsupported, "profile lacks a verified interpreter dispatch layout"};
+        if (binding_only && (!p.module_runtime_offset || !impl_->strings.empty()))
+            return {InstallState::unsupported, "binding-only profile lacks literal mapping"};
         for (const auto& hook : impl_->hooks)
             if (hook.options.capture_arguments && !supported_arguments(p.arguments))
                 return {InstallState::rejected, "profile lacks a verified argument layout"};
@@ -433,7 +711,9 @@ InstallResult HookPlan::install(HermesModule module, const RuntimeProfile& p) no
              {p.destructor_rva, p.destructor_instruction},
              {p.lazy_string_rva, p.lazy_instruction},
              {p.symbol_handle_rva, p.symbol_handle_instruction}}};
-        for (auto e : entries) {
+        for (size_t entry = 0; entry < entries.size(); ++entry) {
+            if (binding_only && (entry == 1 || entry >= 3)) continue;
+            const auto e = entries[entry];
             if (!e.first || !mapped(module.base + e.first, 4) ||
                 *reinterpret_cast<const uint32_t*>(module.base + e.first) != e.second)
                 return {InstallState::rejected, "entry instruction mismatch"};
@@ -471,23 +751,95 @@ InstallResult HookPlan::install(HermesModule module, const RuntimeProfile& p) no
         if (system_page_size <= 0 || (system_page_size & (system_page_size - 1)))
             return {InstallState::rejected, "invalid system page size"};
         const size_t page_size = size_t(system_page_size);
-        uintptr_t page = reinterpret_cast<uintptr_t>(slot) & ~(page_size - 1);
         // Finish every allocation before reserving a slot or changing page permissions.
         // From publication through permission restoration, only noexcept operations run.
         RuntimeAccess::Slot prepared;
         prepared.plan = impl_;
         prepared.profile = p;
         prepared.base = module.base;
+        if (extended && (binding_only || p.pointer_key_offset)) {
+            const auto& functions = impl_->bundle.functions();
+            auto& distinct = prepared.distinct_bodies;
+            distinct.assign(functions.size(), true);
+            std::vector<const Function*> sorted;
+            sorted.reserve(functions.size());
+            for (const auto& function : functions) sorted.push_back(&function);
+            std::sort(sorted.begin(), sorted.end(), [](const auto* a, const auto* b) {
+                return a->offset < b->offset;
+            });
+            const Function* furthest = nullptr;
+            size_t end = 0;
+            for (const auto* function : sorted) {
+                if (function->offset < end) {
+                    distinct[function->id] = false;
+                    distinct[furthest->id] = false;
+                }
+                const size_t last = size_t(function->offset) + function->size;
+                if (last > end) {
+                    end = last;
+                    furthest = function;
+                }
+            }
+            for (const auto& hook : impl_->before_hooks)
+                if (!distinct[hook.id])
+                    return {InstallState::unsupported, "legacy before target shares its bytecode"};
+            if (binding_only)
+                for (const auto& hook : impl_->hooks)
+                    if (!distinct[hook.id])
+                        return {InstallState::unsupported, "legacy return target shares its bytecode"};
+        }
+        struct Page {
+            uintptr_t address;
+            int protection;
+        };
+        std::vector<Page> pages;
+        auto* table = reinterpret_cast<uintptr_t*>(module.base + p.dispatch_table_rva);
+        size_t first = opcode, end = size_t(opcode) + 1;
+        if (extended) {
+            first = 0;
+            end = p.dispatch.opcode_count;
+            if (opcode >= end)
+                return {InstallState::rejected, "Ret is outside the verified dispatch table"};
+        } else {
+            prepared.profile.dispatch = {};
+        }
+        uint64_t fingerprint = 14695981039346656037ULL;
+        for (size_t op = first; op < end; ++op) {
+            int permissions = 0;
+            auto address = reinterpret_cast<uintptr_t>(table + op);
+            if (!mapped(address, 8, &permissions))
+                return {InstallState::rejected, "unmapped dispatch table"};
+            auto page = address & ~(page_size - 1);
+            if (pages.empty() || pages.back().address != page)
+                pages.push_back({page, permissions});
+            if (extended) {
+                const auto handler = table[op];
+                int text_permissions = 0;
+                if (handler < module.base || handler % 4 ||
+                    !mapped(handler, 4, &text_permissions) || !(text_permissions & PROT_EXEC))
+                    return {InstallState::rejected, "unmapped dispatch target"};
+                prepared.handlers[op] = handler;
+                fingerprint = (fingerprint ^ (handler - module.base)) * 1099511628211ULL;
+                fingerprint = (fingerprint ^ *reinterpret_cast<const uint32_t*>(handler)) *
+                    1099511628211ULL;
+            }
+        }
+        if (extended && fingerprint != p.dispatch.fingerprint)
+            return {InstallState::rejected, "dispatch fingerprint mismatch"};
         std::vector<purenative::Handle> handles;
-        const std::vector<purenative::Redirect> redirects = {
+        std::vector<purenative::Redirect> redirects = {
             {module.base + p.factory_rva, RuntimeAccess::factories(p.factory_sret, sequence)[i],
              &s.factory},
-            {module.base + p.map_string_rva, RuntimeAccess::symbols(sequence)[i], &s.symbol},
             {module.base + p.destructor_rva, RuntimeAccess::destructors(sequence)[i],
-             &s.destructor},
-            {module.base + p.lazy_string_rva,
-             RuntimeAccess::lazies(p.lazy_has_runtime, sequence)[i], &s.lazy},
-            {module.base + p.symbol_handle_rva, RuntimeAccess::handles(sequence)[i], &s.handle}};
+             &s.destructor}};
+        if (!binding_only) {
+            redirects.push_back(
+                {module.base + p.map_string_rva, RuntimeAccess::symbols(sequence)[i], &s.symbol});
+            redirects.push_back({module.base + p.lazy_string_rva,
+                RuntimeAccess::lazies(p.lazy_has_runtime, sequence)[i], &s.lazy});
+            redirects.push_back(
+                {module.base + p.symbol_handle_rva, RuntimeAccess::handles(sequence)[i], &s.handle});
+        }
         InstallResult success{InstallState::installed, "installed; attach before bundle execution",
                               true};
         InstallResult active_error{InstallState::protection_error,
@@ -496,18 +848,28 @@ InstallResult HookPlan::install(HermesModule module, const RuntimeProfile& p) no
         InstallResult write_failure{InstallState::rejected, "dispatch page not writable"};
         static_assert(noexcept(s = std::move(prepared)));
         s = std::move(prepared);
-        if (mprotect(reinterpret_cast<void*>(page), page_size, protection | PROT_WRITE)) {
-            s = {};
-            return write_failure;
+        size_t writable = 0;
+        for (const auto& page : pages) {
+            if (mprotect(reinterpret_cast<void*>(page.address), page_size,
+                         page.protection | PROT_WRITE)) break;
+            ++writable;
         }
-        bool ok = purenative::redirect_all(redirects, &handles);
+        const bool pages_ready = writable == pages.size();
+        bool ok = pages_ready && purenative::redirect_all(redirects, &handles);
         if (ok) {
             impl_->sealed = true;
-            __atomic_store_n(slot, stubs[i], __ATOMIC_RELEASE);
+            for (size_t op = first; op < end; ++op)
+                __atomic_store_n(table + op, stubs[i], __ATOMIC_RELEASE);
         }
-        bool restored = mprotect(reinterpret_cast<void*>(page), page_size, protection) == 0;
+        bool restored = true;
+        while (writable) {
+            const auto& page = pages[--writable];
+            if (mprotect(reinterpret_cast<void*>(page.address), page_size, page.protection))
+                restored = false;
+        }
         if (!ok) {
             s = {};
+            if (!pages_ready && restored) return write_failure;
             if (!restored) failure.state = InstallState::protection_error;
             return failure;
         }

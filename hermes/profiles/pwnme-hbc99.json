@@ -20,5 +20,15 @@
   "closure_offset": -64,
   "function_codeblock_offset": 24,
   "module_runtime_offset": 0,
-  "pointer_key_offset": 0
+  "pointer_key_offset": 0,
+  "arguments": {
+    "count_offset": -48,
+    "this_offset": -72
+  },
+  "dispatch": {
+    "opcode_count": 220,
+    "runtime_register": 19,
+    "new_target_offset": -56,
+    "fingerprint": 13866521580266813092
+  }
 }

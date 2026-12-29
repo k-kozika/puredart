@@ -17,5 +17,11 @@
     throughCaptured(value) {
       return previouslyCaptured.call(object, value);
     },
+    read(target) {
+      return target.value;
+    },
+    write(target, value) {
+      target.value = value;
+    },
   };
 })();

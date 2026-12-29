@@ -92,8 +92,9 @@ live unhook is deliberately not provided.
   XOR-protected CodeBlock pointer; newer ones use plain pointers.
 - RuntimeModule destruction invalidates its bindings. Runtime recreation is
   tested; lazy source compilation, debugger bytecode changes, hot reload,
-  generators/async completion hooks, native functions, JIT execution and
-  before-call/skip-call hooks are outside this version's contract.
+  generators/async completion hooks, native functions and JIT execution are
+  outside this callback contract. See the stock dispatch profile below for
+  before, skip and property hooks.
 - At most eight VM modules can be installed per process, with one immutable
   plan per module. Configure all desired selectors in that plan before installing.
 - `map_literal` supports ASCII non-identifier string IDs before first use.
@@ -275,7 +276,94 @@ The stripped-ELF fixture tests use the NDK LLVM tools on `PATH`.
 uv run --locked python hermes/tests/test_scan_profile.py
 ```
 
-## Observing calls through a JavaScript property on a stock VM
+## Native before, skip and property hooks on a stock VM
+
+Generate a profile from the APK that contains the stock Android ARM64 VM and
+the HBC bundle. The scanner supports verified interpreter shapes for HBC 96
+through 99 and writes the ELF Build ID it finds in the APK.
+
+```sh
+uv run --locked python hermes/tools/scan_profile.py app.apk \
+  --require-dispatch --emit-profile build/profile.json
+```
+
+`--require-dispatch` fails if the scanner cannot verify the dispatch layout.
+The scanner derives argument slots from `LoadParam`, the constructor slot
+from `GetNewTarget`, and the Runtime register from the frame restoration
+sequence in `Ret`. The generated profile records a fingerprint of the
+relocated table targets and their entry instructions. The installer checks
+the Build ID and recomputes the fingerprint before publishing the hooks.
+Use the JSON and header only when the command succeeds.
+
+```cpp
+#include "profile.h"
+
+purehermes::HookPlan plan(bundle);
+plan.before({bundle.function("update").id}, [](purehermes::BeforeContext& call) {
+    if (auto value = call.argument(0); value && std::holds_alternative<double>(*value)) {
+        const auto number = std::get<double>(*value);
+        if (number < 0) call.skip(0.0);
+        else call.set_argument(0, number + 9);
+    }
+});
+const auto id = bundle.function("readCounter").id;
+plan.watch_properties([id](purehermes::PropertyContext& access) {
+    if (access.function_id() == id &&
+        access.operation() == purehermes::PropertyContext::Operation::read) {
+        access.replace(10.0);
+    }
+});
+auto result = plan.install(module, generated_profile());
+```
+
+- The function entry hook runs before parameter loads for ordinary JS and JSI
+  calls. It supports replacement with a Number, Boolean, null or undefined.
+  A skip returns through the VM's own `Ret` path and omits the body and
+  `on_return`. A normal numeric result still invokes `on_return`.
+  The selector must have a valid `Ret` and an entry that cannot be revisited
+  by a bytecode branch. Constructors and generator frames are outside the
+  before-hook contract.
+- Property hooks cover named reads and writes, computed reads and writes,
+  and literal-index reads executed by the matched bundle. The normal VM
+  operation handles cached lookups, inheritance, accessors and exceptions.
+  A read callback receives the successful result. A write callback receives the
+  proposed value before the VM stores it. The hook restores a staged write's
+  input register before interpreting the next instruction in that frame.
+- Events carry the function ID and instruction offset. Named accesses also
+  carry the HBC string ID. Computed accesses expose the key when it is a
+  supported primitive. Heap values are observable as an absent
+  `PrimitiveValue`. Replacement accepts primitive values. For writes,
+  `replace` returns false if the original value is a heap reference or its
+  register also supplies the receiver or key. Reflection and native accesses,
+  property definition and deletion, and JIT execution are outside this path.
+- Install before the bundle executes. The hook uses the original bundle
+  bytes and requires no JavaScript-side registration or Proxy. Callbacks must
+  remain on the VM thread and avoid reentering the VM. C++ callback exceptions
+  discard any staged changes from that callback.
+- Legacy profiles use distinct bytecode ranges for entry and property hooks.
+  A shared bytecode body cannot be selected for a legacy before hook. For
+  the binding-only React Native 0.76 profile, the same rule applies to return
+  hooks, and literal substitution is unavailable.
+
+To build the stock Android harness, configure `hermes/tests/android` with the
+same Android ARM64 toolchain as the device suite. Set
+`PUREHERMES_TEST_STOCK_DISPATCH=ON`, `REPOSITORY`, `VM_LIBRARY` and
+`HERMES_JSI_LIBRARY` to the matching stock VM and JSI binaries, and
+`HERMES_SOURCE` and `HERMES_JSI_INCLUDE` to their header roots. Set
+`PUREHERMES_STOCK_PROFILE_DIR` to the directory containing the generated
+`profile.h` so the harness exercises the explicit profile route. Compile
+`hermes/tests/stock_fixture.js` once with the matching `hermesc -O -emit-binary`
+and pass the HBC to the existing JNI harness with `libtest.so`, fbjni and its
+Java classes. The fixture runs through ordinary JavaScript and JSI on the
+stock VM and compares the loaded HBC bytes with the original buffer.
+
+The generated-profile harness passed under Android ART in QEMU ARM64 with
+4 KiB pages on React Native 0.76.0 and the pinned unmodified build for HBC 96,
+the pinned unmodified build for HBC 97, Maven release `250829098.0.19` for HBC
+98, and Maven releases `260318099.0.5` and `260318099.0.9` for HBC 99. Each
+profile was generated from the stripped ELF in its fixture APK.
+
+## JavaScript hooks on a stock VM
 
 Use `hermes/js/proxy_hooks.js` on a function-valued own data property that your
 application controls. The module exports `hookMethod(owner, key, observe)`.
@@ -306,6 +394,42 @@ dispose();
   hooks wrap the same property, dispose them in reverse installation order
   to restore the original function. A call already in progress still reports
   its terminal event to the observer that saw its entry.
+
+The same module exports `wrapCall` and `watchProperties` for application code
+that can pass wrapped functions and objects to its callers. Both use standard
+JavaScript proxies and run without a native `RuntimeProfile`.
+
+```js
+const { wrapCall, watchProperties } = require('./hermes/js/proxy_hooks');
+const update = wrapCall(service.update, ({ args, skip }) => {
+  if (args[0] < 0) skip(undefined);
+  else args[0] *= 2;
+});
+update.call(service, 3);
+
+const view = watchProperties(state, {
+  read(access) {
+    if (access.key === 'count') access.replace(access.value + 1);
+  },
+  write(access) {
+    if (access.key === 'count') access.replace(Math.max(0, access.value));
+  },
+});
+```
+
+- `wrapCall` runs `before` synchronously for ordinary calls. Changes to `args`
+  are passed to the function with the original `this`. Calling `skip(value)`
+  returns that value without running the body. Construction goes through to
+  the target's constructor. Callback exceptions propagate to the caller.
+- `watchProperties` observes reads through the returned proxy after
+  `Reflect.get` and writes before `Reflect.set`. The callbacks receive the key,
+  receiver and value. `replace` affects that access, including replacements
+  with `undefined`. Symbols, array indices, and inherited accessors use normal
+  proxy and receiver semantics. Frozen properties retain proxy invariants.
+  Direct references to the original object and operations such as
+  `Object.defineProperty` are outside the two traps. Methods or accessors
+  requiring an unproxied receiver, such as private fields or some built-ins,
+  may reject a proxy receiver.
 
 To test against a stock VM, include `hermes/tests/proxy_device.cmake` in an
 Android CMake project and set `HERMES_VM` and `HERMES_SOURCE` to the library

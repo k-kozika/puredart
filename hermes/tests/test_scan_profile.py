@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "tools"
 sys.path.insert(0, str(TOOLS))
 from profile_fields import validate_profile
-from runtime_profile import branch_target, fingerprint
+from runtime_profile import branch_target, dispatch_layout, fingerprint
 from scan_profile import ElfImage, format_pins, scan
 from toolchains import toolchain
 
@@ -69,6 +69,38 @@ class FingerprintTests(unittest.TestCase):
         self.assertNotEqual(
             fingerprint(body), fingerprint((body[0], 0xF9401020, body[2]))
         )
+
+    def test_extended_dispatch_requires_constructor_and_runtime_evidence(self):
+        # Real instruction shapes from the stock HBC 99 interpreter.
+        ret = (0x39400728, 0xD1002389, 0xF8687B97, 0xA97E239B,
+               0xF9002A69, 0xF85F0389, 0xF9003669)
+        target = (0x39400728, 0xF85C8389, 0xF8287B89)
+        image = {0x1000: ret + (0xD503201F,) * 13,
+                 0x2000: target + (0xD503201F,) * 9, 0x3000: (0xD61F0100,)}
+        pin = {"get_new_target_opcode": 0, "opcode_count": 2}
+        relative = {0x4000: 0x2000, 0x4008: 0x1000}
+        candidate = {"dispatch_references": [{"branch_rva": 0x3000}]}
+        profile = {"dispatch_table_rva": 0x4000, "ret_handler_rva": 0x1000,
+                   "ip_register": 25, "frame_register": 28, "closure_offset": -64,
+                   "arguments": {"count_offset": -48, "this_offset": -72}}
+
+        def read(address, count):
+            return image.get(address, ())[:count]
+
+        original, _ = dispatch_layout(read, relative, pin, candidate, profile)
+        self.assertEqual(original["runtime_register"], 19)
+        self.assertEqual(original["new_target_offset"], -56)
+        for address, index, replacement, diagnostic in (
+            (0x2000, 1, 0xF85C0389, "constructor slot"),
+            (0x1000, 6, 0xF9003649, "Runtime register"),
+            (0x3000, 0, 0xD61F0120, "branch register"),
+        ):
+            with self.subTest(address=address):
+                words = image[address]
+                image[address] = words[:index] + (replacement,) + words[index + 1:]
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    dispatch_layout(read, relative, pin, candidate, profile)
+                image[address] = words
 
 
 @unittest.skipUnless(
@@ -364,6 +396,7 @@ class StrippedElfTests(unittest.TestCase):
                         sys.executable,
                         TOOLS / "scan_profile.py",
                         apk,
+                        "--require-dispatch",
                         "--emit-profile",
                         output,
                     ],

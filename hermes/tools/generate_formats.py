@@ -137,6 +137,9 @@ def generate(source_root, output):
             "load_param_opcode": next(
                 i for i, (n, _) in enumerate(opcodes) if n == "LoadParam"
             ),
+            "get_new_target_opcode": next(
+                i for i, (n, _) in enumerate(opcodes) if n == "GetNewTarget"
+            ),
         }
     lines.append("inline Format format(uint32_t v) { switch(v) {")
     for v in pins:

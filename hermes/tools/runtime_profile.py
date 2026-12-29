@@ -293,29 +293,126 @@ def argument_offsets(read, relative, pin, table, ip, frame):
     address = relative.get(table + 8 * pin["load_param_opcode"])
     if address is None:
         raise ValueError("missing LoadParam relocation")
-    words = read(address, 10)
-    count_load = ldur_offset(words[1]) if len(words) == 10 else None
-    this_load = ldur_offset(words[8]) if len(words) == 10 else None
+    words = read(address, 16)
+    if len(words) < 10:
+        raise ValueError("truncated LoadParam argument sequence")
+    count_load = ldur_offset(words[1])
     if (
-        len(words) != 10
-        or words[0] != (0x39400808 | (ip << 5))
+        words[0] != (0x39400808 | (ip << 5))
         or not count_load
         or count_load[:3] != (4, 9, frame)
-        or words[2:7]
-        != (0x6B08013F, 0x54000143, 0x52800029, 0xCB080128, 0x39400409 | (ip << 5))
-        or words[7] != (0x8B080C08 | (frame << 5))
-        or not this_load
-        or this_load[:3] != (8, 8, 8)
-        or words[9] & 0xFFFFFC00 != 0xF8297800
-        or (words[9] >> 5) & 31 != frame
-        or words[9] & 31 != 8
+        or words[2] != 0x6B08013F
+        or words[3] & 0xFF00001F != 0x54000003
     ):
         raise ValueError("unsupported LoadParam argument sequence")
+    tail = []
+    for i, word in enumerate(words[4:], 4):
+        if word & 0x7FE0FFE0 == 0x2A0003E0 and (word & 31) not in (ip, frame, 8, 9):
+            continue
+        tail.append(word)
+        if len(tail) == 6:
+            break
+    this_load = ldur_offset(tail[4]) if len(tail) == 6 else None
+    branch_target_index = 3 + signed((words[3] >> 5) & 0x7FFFF, 19)
+    if (
+        not this_load or this_load[:3] != (8, 8, 8)
+        or tail[:4] != [0x52800029, 0xCB080128, 0x39400409 | (ip << 5),
+                        0x8B080C08 | (frame << 5)]
+        or tail[5] != (0xF8297808 | (frame << 5))
+        or branch_target_index <= i
+    ):
+        raise ValueError("unsupported LoadParam result store")
     count = count_load[3]
     # LoadParam computes frame + 8 * (1 - parameter), then adds the
     # immediate below. Parameter 0 is this and parameter 1 is argument 0.
     this = 8 + this_load[3]
     return {"count_offset": count, "this_offset": this}, address
+
+
+def dispatch_layout(read, relative, pin, candidate, profile):
+    table = profile["dispatch_table_rva"]
+    ip, frame = profile["ip_register"], profile["frame_register"]
+    refs = candidate["dispatch_references"]
+    if not refs or any(read(ref["branch_rva"], 1) != (0xD61F0100,) for ref in refs):
+        raise ValueError("table dispatch does not verify x8 as the branch register")
+    if 8 in (ip, frame):
+        raise ValueError("table dispatch scratch overlaps the IP or frame")
+    if "arguments" not in profile:
+        raise ValueError("missing verified argument layout")
+
+    target = relative.get(table + 8 * pin["get_new_target_opcode"])
+    body = read(target, 12) if target is not None else ()
+    if not body or body[0] & 0xFFFFFFE0 != (0x39400400 | (ip << 5)):
+        raise ValueError("GetNewTarget does not load its destination from the verified IP")
+    index = body[0] & 31
+    expected_offset = profile["arguments"]["count_offset"] - 8
+    target_loads = []
+    for i, word in enumerate(body[1:5], 1):
+        load = ldur_offset(word)
+        if not load or load[0] != 8 or load[2:] != (frame, expected_offset):
+            continue
+        register = load[1]
+        store = 0xF8207800 | (index << 16) | (frame << 5) | register
+        for j in range(i + 1, min(8, len(body))):
+            if body[j] != store:
+                continue
+            protected = (ip, frame, index, register)
+            between = body[1:i] + body[i + 1:j]
+            if all(
+                word == 0xD503201F or (
+                    word & 0x7FE0FFE0 == 0x2A0003E0 and (word & 31) not in protected
+                )
+                for word in between
+            ):
+                target_loads.append(i)
+    if len(target_loads) != 1 or expected_offset != profile["closure_offset"] + 8:
+        raise ValueError("GetNewTarget does not verify the constructor slot")
+
+    ret = profile["ret_handler_rva"]
+    body = read(ret, 20)
+    restored = []
+    for i, word in enumerate(body[:8]):
+        adjustment = (word >> 10) & 0xFFF
+        if word & 0xFFC003E0 != (0xD1000000 | (frame << 5)) or adjustment not in (8, 16):
+            continue  # SUB Xt, Xframe, #n obtains the previous frame base.
+        base = word & 31
+        for j in range(i + 1, min(i + 8, len(body) - 2)):
+            store = body[j]
+            if store & 0xFFC0001F != (0xF9000000 | base):
+                continue
+            runtime = (store >> 5) & 31
+            previous = ldur_offset(body[j + 1])
+            if not previous or previous[0] != 8 or previous[2:] != (frame, -adjustment - 8):
+                continue
+            # Adjacent runtime fields store the stack pointer and previous frame.
+            if body[j + 2] != (((store + (3 << 10)) & ~31) | previous[1]):
+                continue
+            # Some releases use a temporary copy of the live Runtime register.
+            for prior in reversed(body[:j]):
+                if prior & 0xFFE0FFFF == (0xAA0003E0 | runtime):
+                    runtime = (prior >> 16) & 31
+                    break
+            if 19 <= runtime <= 28 and runtime not in (ip, frame):
+                restored.append((runtime, ret + 4 * j))
+    if len(restored) != 1:
+        raise ValueError("Ret does not uniquely verify the Runtime register")
+    runtime, restore_site = restored[0]
+
+    count = pin["opcode_count"]
+    checksum = 14695981039346656037
+    for opcode in range(count):
+        handler = relative.get(table + 8 * opcode)
+        word = read(handler, 1) if handler is not None else ()
+        if not word:
+            raise ValueError("dispatch handler is missing executable bytes")
+        for value in (handler, word[0]):
+            checksum = ((checksum ^ value) * 1099511628211) & ((1 << 64) - 1)
+    return (
+        {"opcode_count": count, "runtime_register": runtime,
+         "new_target_offset": expected_offset, "fingerprint": checksum},
+        {"new_target_load_rva": target + 4 * target_loads[0],
+         "runtime_restore_rva": restore_site},
+    )
 
 
 def resolve_functions(signatures, code, read, *, legacy):
@@ -397,6 +494,68 @@ def resolve_functions(signatures, code, read, *, legacy):
     return locations
 
 
+def binding_only_profile(read, relative, pin, candidate, report, code, shapes):
+    matches = []
+    for shape in shapes:
+        if shape.get("binding_only") != report["hbc_version"]:
+            continue
+        factory = locate(code, shape["functions"]["factory"])
+        destructor = locate(code, shape["functions"]["destructor"])
+        if len(factory) == len(destructor) == 1:
+            matches.append((shape["name"], factory[0], destructor[0]))
+    if len(matches) != 1:
+        raise ValueError("could not resolve a unique binding-only shape")
+    name, (factory, factory_body), (destructor, body) = matches[0]
+    # These three loads in the reviewed destructor first load Runtime from
+    # RuntimeModule and use it as the receiver of Runtime::unregisterModule.
+    module_load = ldr_offset(body[13])
+    if (
+        body[6] != 0xAA0003F3
+        or not module_load or module_load[:3] != (8, 8, 19)
+        or body[19] != body[13]
+        or body[25] != (body[13] & ~31)
+        or not is_bl(body[27])
+    ):
+        raise ValueError("binding-only destructor does not verify its Runtime member")
+    ip = candidate["ret_load_candidates"][0]["ip_register_at_load"]
+    frame = candidate["ret_load_candidates"][0]["frame_register_at_load"]
+    ret = candidate["ret_handler_rva"]
+    if candidate["ret_load_candidates"][0]["operand_load_rva"] != ret:
+        raise ValueError("Ret IP is not verified at handler entry")
+    table = candidate["dispatch_table_rva"]
+    arguments, load_site = argument_offsets(read, relative, pin, table, ip, frame)
+    profile = {
+        "build_id": report["build_id"],
+        "hbc_version": report["hbc_version"],
+        "factory_rva": factory,
+        "factory_instruction": factory_body[0],
+        "destructor_rva": destructor,
+        "destructor_instruction": body[0],
+        "dispatch_table_rva": table,
+        "ret_handler_rva": ret,
+        "ip_register": ip,
+        "frame_register": frame,
+        "factory_sret": False,
+        "map_string_rva": 0,
+        "map_instruction": 0,
+        "lazy_string_rva": 0,
+        "lazy_instruction": 0,
+        "symbol_handle_rva": 0,
+        "symbol_handle_instruction": 0,
+        "lazy_has_runtime": False,
+        "closure_offset": arguments["count_offset"] - 16,
+        "function_codeblock_offset": 0,
+        "module_runtime_offset": module_load[3],
+        "pointer_key_offset": 0,
+        "arguments": arguments,
+    }
+    profile["dispatch"], dispatch_evidence = dispatch_layout(read, relative, pin, candidate, profile)
+    validate_profile(profile)
+    return profile, {"shape": name, "load_param_rva": load_site,
+                     "module_runtime_load_rva": destructor + 4 * 13,
+                     "dispatch_layout": dispatch_evidence}
+
+
 def resolve_profile(report, code, relative, pin):
     version = report["hbc_version"]
     if version not in COMPLETE_VERSIONS or report["status"] != "candidate":
@@ -420,6 +579,8 @@ def resolve_profile(report, code, relative, pin):
     rejected = []
     legacy = version in LEGACY_VERSIONS
     for shape in shapes:
+        if "binding_only" in shape:
+            continue
         try:
             found = resolve_functions(shape["functions"], code, read, legacy=legacy)
         except ValueError as error:
@@ -427,6 +588,13 @@ def resolve_profile(report, code, relative, pin):
         else:
             shapes_matched.append((shape["name"], found))
     if len(shapes_matched) != 1:
+        if not shapes_matched and any(
+            shape.get("binding_only") == version for shape in shapes
+        ):
+            try:
+                return binding_only_profile(read, relative, pin, candidate, report, code, shapes)
+            except ValueError as error:
+                rejected.append(str(error))
         detail = "; ".join(rejected) if rejected else "ambiguous shape"
         raise ValueError("could not resolve one complete function shape: " + detail)
 
@@ -488,6 +656,12 @@ def resolve_profile(report, code, relative, pin):
         )
     except ValueError as error:
         evidence["arguments_unverified"] = str(error)
+    try:
+        profile["dispatch"], evidence["dispatch_layout"] = dispatch_layout(
+            read, relative, pin, candidate, profile
+        )
+    except ValueError as error:
+        evidence["dispatch_unverified"] = str(error)
     validate_profile(profile)
     if legacy:
         map_base, map_body = locations["map_string"]

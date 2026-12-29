@@ -33,11 +33,21 @@ def validate_profile(profile):
     if not isinstance(profile, dict):
         raise ValueError("expected a profile object")
     errors = []
+    binding_only = bool(
+        profile.get("dispatch") and profile.get("function_codeblock_offset") == 0
+        and profile.get("module_runtime_offset") and profile.get("pointer_key_offset") == 0
+    )
+    optional_string_fields = {
+        "map_string_rva", "map_instruction", "lazy_string_rva", "lazy_instruction",
+        "symbol_handle_rva", "symbol_handle_instruction",
+    }
     for key in PROFILE_FIELDS:
         if key not in profile:
             errors.append(f"{key}: missing")
             continue
         value = profile[key]
+        if binding_only and key in optional_string_fields and type(value) is int and value == 0:
+            continue
         if key == "build_id":
             if not (
                 isinstance(value, str)
@@ -79,6 +89,22 @@ def validate_profile(profile):
             errors.append(
                 "arguments: expected aligned frame offsets for count and this"
             )
+    if "dispatch" in profile:
+        dispatch = profile["dispatch"]
+        if (
+            "arguments" not in profile
+            or not isinstance(dispatch, dict)
+            or set(dispatch) != {
+                "opcode_count", "runtime_register", "new_target_offset", "fingerprint"
+            }
+            or any(type(value) is not int for value in dispatch.values())
+            or not 1 <= dispatch["opcode_count"] <= 256
+            or not 0 <= dispatch["runtime_register"] <= 30
+            or not -256 <= dispatch["new_target_offset"] <= -8
+            or dispatch["new_target_offset"] % 8
+            or not 0 < dispatch["fingerprint"] < (1 << 64)
+        ):
+            errors.append("dispatch: expected the opcode count, runtime register, constructor offset and table fingerprint")
     if errors:
         raise ValueError("invalid RuntimeProfile:\n" + "\n".join(errors))
 
@@ -94,6 +120,16 @@ def profile_initializer(profile, separator=", "):
                 str(layout[key]) for key in ("count_offset", "this_offset")
             )
             + "}"
+        )
+    if "dispatch" in profile:
+        dispatch = profile["dispatch"]
+        fields.append(
+            "{" + separator.join([
+                str(dispatch["opcode_count"]),
+                str(dispatch["runtime_register"]),
+                str(dispatch["new_target_offset"]),
+                str(dispatch["fingerprint"]) + "ULL",
+            ]) + "}"
         )
     return separator.join(fields)
 

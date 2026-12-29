@@ -27,6 +27,11 @@ if(PUREHERMES_BUILD_TOOLS)
 endif()
 if(PUREHERMES_BUILD_TESTS AND NOT ANDROID)
     enable_testing()
+    find_program(PUREHERMES_NODE node)
+    if(PUREHERMES_NODE)
+        add_test(NAME purehermes_proxy_hooks COMMAND ${PUREHERMES_NODE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_proxy_test.cjs)
+    endif()
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME purehermes_profiles COMMAND ${Python3_EXECUTABLE}

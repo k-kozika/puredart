@@ -168,6 +168,22 @@
     }
   },
   {
+    "name": "react-native-0.76-release-bindings",
+    "binding_only": 96,
+    "functions": {
+      "factory": {
+        "prefix": ["a9bb7bfd", "a90167fa", "a9025ff8"],
+        "words": 58,
+        "sha256": "9b40df6dbde6dca094a4e271fa5788293854cc2af691b03a6cb0fa7255a8a8fb"
+      },
+      "destructor": {
+        "prefix": ["a9bc7bfd", "a9015ff8", "a90257f6"],
+        "words": 76,
+        "sha256": "0060c9d006a392cee352f008ecde13434b1de085ce9177a698779c9e648f5ff2"
+      }
+    }
+  },
+  {
     "name": "hermes-97-16b5ada8",
     "functions": {
       "factory": {

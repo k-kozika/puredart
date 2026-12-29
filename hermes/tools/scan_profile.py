@@ -487,8 +487,15 @@ def main():
         metavar="OUTPUT.json",
         help="require a complete profile and write JSON and a C++ header",
     )
+    p.add_argument(
+        "--require-dispatch",
+        action="store_true",
+        help="require the verified before/skip and property-dispatch layout",
+    )
     args = p.parse_args()
     output = args.emit_profile
+    if args.require_dispatch and output is None:
+        p.error("--require-dispatch requires --emit-profile")
     if output is not None:
         if output.suffix != ".json":
             p.error("--emit-profile requires a .json path")
@@ -516,6 +523,11 @@ def main():
                 if version is None
                 else scan(args.input, version, complete=output is not None)
             )
+        if args.require_dispatch and "profile" in report and "dispatch" not in report["profile"]:
+            report["profile_error"] = report["profile_evidence"].get(
+                "dispatch_unverified", "extended dispatch layout is unverified"
+            )
+            del report["profile"]
         if output is not None and "profile" in report:
             profile = report["profile"]
             output.with_suffix(".h").write_text(

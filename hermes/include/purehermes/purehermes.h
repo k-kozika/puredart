@@ -18,6 +18,51 @@ struct Undefined {};
 struct Null {};
 using PrimitiveValue = std::variant<Undefined, Null, bool, double>;
 
+class BeforeContext {
+   public:
+    size_t argument_count() const noexcept { return arguments_.size(); }
+    std::optional<PrimitiveValue> argument(size_t index) const noexcept {
+        if (index >= arguments_.size()) return std::nullopt;
+        return changes_[index] ? changes_[index] : arguments_[index];
+    }
+    std::optional<PrimitiveValue> this_value() const noexcept { return this_; }
+    bool set_argument(size_t index, PrimitiveValue value) noexcept {
+        if (index >= changes_.size()) return false;
+        changes_[index] = value;
+        return true;
+    }
+    void skip(PrimitiveValue result) noexcept { skip_ = result; }
+
+   private:
+    friend struct RuntimeAccess;
+    std::vector<std::optional<PrimitiveValue>> arguments_, changes_;
+    std::optional<PrimitiveValue> this_, skip_;
+};
+
+class PropertyContext {
+   public:
+    enum class Operation { read, write };
+    Operation operation() const noexcept { return operation_; }
+    uint32_t function_id() const noexcept { return function_; }
+    uint32_t instruction_offset() const noexcept { return offset_; }
+    std::optional<uint32_t> string_id() const noexcept { return string_id_; }
+    std::optional<PrimitiveValue> computed_key() const noexcept { return key_; }
+    std::optional<PrimitiveValue> value() const noexcept { return value_; }
+    bool replace(PrimitiveValue value) noexcept {
+        if (!replaceable_) return false;
+        replacement_ = value;
+        return true;
+    }
+
+   private:
+    friend struct RuntimeAccess;
+    Operation operation_{};
+    uint32_t function_{}, offset_{};
+    std::optional<uint32_t> string_id_;
+    std::optional<PrimitiveValue> key_, value_, replacement_;
+    bool replaceable_{true};
+};
+
 struct ReturnOptions {
     bool capture_arguments{};
 };
@@ -63,6 +108,12 @@ struct RuntimeProfile {
     struct ArgumentLayout {
         int32_t count_offset{}, this_offset{};
     } arguments{};
+    struct DispatchLayout {
+        uint16_t opcode_count{};
+        uint8_t runtime_register{};
+        int32_t new_target_offset{};
+        uint64_t fingerprint{};
+    } dispatch{};
 };
 enum class InstallState { installed, unsupported, rejected, protection_error };
 struct InstallResult {
@@ -84,6 +135,8 @@ class HookPlan {
     explicit HookPlan(Bundle bundle);
     HookPlan& on_return(FunctionSelector, std::function<void(ReturnContext&)>);
     HookPlan& on_return(FunctionSelector, std::function<void(ReturnContext&)>, ReturnOptions);
+    HookPlan& before(FunctionSelector, std::function<void(BeforeContext&)>);
+    HookPlan& watch_properties(std::function<void(PropertyContext&)>);
     // Entire module string ID, including every shared use. UTF-8 ASCII initially.
     HookPlan& map_literal(StringSelector, std::string replacement);
     InstallResult install(HermesModule, const RuntimeProfile&) noexcept;

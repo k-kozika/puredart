@@ -110,5 +110,74 @@
     disposeSlice();
     disposeApply();
   }
-  return 'JS-to-JS call, return and throw through the property; pre-captured alias bypasses';
+
+  const { wrapCall, watchProperties } = hookMethod;
+  let runs = 0;
+  function compute(value) {
+    ++runs;
+    return this.bias + value;
+  }
+  const wrapped = wrapCall(compute, ({ receiver, args, skip }) => {
+    check(receiver === object, 'before receiver');
+    if (args[0] === 0) skip(undefined);
+    else args[0] *= 2;
+  });
+  check(wrapped.call(object, 3) === 16 && runs === 1, 'before replaces argument');
+  check(wrapped.call(object, 0) === undefined && runs === 1, 'skip undefined avoids side effects');
+
+  const { read, write } = proxyFixture;
+  const key = Symbol('watched');
+  const target = { value: 1, [key]: 3 };
+  const accesses = [];
+  const watched = watchProperties(target, {
+    read(access) {
+      accesses.push(['read', access.key, access.receiver, access.value]);
+      if (access.key === 'value') access.replace(access.value + 100);
+    },
+    write(access) {
+      accesses.push(['write', access.key, access.receiver, access.value]);
+      if (access.key === 'value') access.replace(access.value * 2);
+    },
+  });
+  // Warm the same bytecode sites on ordinary objects and then access a proxy.
+  for (let i = 0; i < 16; ++i) {
+    write(target, i);
+    check(read(target) === i, 'ordinary property access');
+  }
+  write(watched, 4);
+  check(read(watched) === 108 && read(target) === 8 && watched[key] === 3,
+    'property replacement at warmed sites and symbol read');
+  check(accesses.length === 3 && accesses[0][2] === watched && accesses[0][3] === 4 &&
+    accesses[1][3] === 8 && accesses[2][1] === key, 'property access events');
+  const clear = watchProperties({ value: 1 }, { write(access) { access.replace(undefined); } });
+  write(clear, 2);
+  check(read(clear) === undefined && 'value' in clear, 'replace a write with undefined');
+
+  const proto = {
+    get value() { return this.saved; },
+    set value(value) { this.saved = value; },
+  };
+  const instance = watchProperties(Object.create(proto), {
+    write(access) {
+      if (access.key === 'value') access.replace(6);
+    },
+  });
+  write(instance, 1);
+  check(read(instance) === 6 && instance.saved === 6, 'inherited accessor receiver');
+
+  const array = watchProperties([1], { write(access) {
+    if (access.key === '1') access.replace(10);
+  } });
+  array[1] = 2;
+  check(array[1] === 10 && array.length === 2, 'array index replacement');
+  const frozen = watchProperties(Object.freeze({ value: 1 }), { read(access) { access.replace(2); } });
+  let invariantError;
+  try {
+    read(frozen);
+  } catch (error) {
+    invariantError = error;
+  }
+  check(invariantError instanceof TypeError, 'frozen data invariant');
+
+  return 'method events, before/skip, and property reads and writes through proxies';
 })();
