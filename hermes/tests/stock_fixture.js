@@ -46,3 +46,47 @@ function throwingObject() {
     throw Error('fixture setter');
   } };
 }
+
+var skippedBodies = 0;
+function skipValue(replacement) {
+  ++skippedBodies;
+  return 'original';
+}
+function skipReceiver() {
+  ++skippedBodies;
+  return -1;
+}
+function booleanResult(input) {
+  return input === 7;
+}
+function stringResult(replacement) {
+  return 'original string';
+}
+function objectResult(replacement) {
+  return {original: true};
+}
+function numberOnlyResult() {
+  return 'number-only';
+}
+function keepReturnedObject() {
+  return globalThis.objectResult({marker: 73});
+}
+
+var preparedSkipBodies = 0;
+function skipPreparedString() {
+  ++preparedSkipBodies;
+  return 'skip string baseline';
+}
+function skipPreparedObject() {
+  ++preparedSkipBodies;
+  return 'skip object baseline';
+}
+function returnPreparedString() {
+  return 'return string baseline';
+}
+function returnPreparedObject() {
+  return {original: 'return object baseline'};
+}
+function callPreparedFromJS() {
+  return globalThis.returnPreparedObject();
+}

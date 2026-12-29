@@ -319,7 +319,9 @@ auto result = plan.install(module, generated_profile());
 - The function entry hook runs before parameter loads for ordinary JS and JSI
   calls. It supports replacement with a Number, Boolean, null or undefined.
   A skip returns through the VM's own `Ret` path and omits the body and
-  `on_return`. A normal numeric result still invokes `on_return`.
+  `on_return`. Use `skip(true)` for a Boolean or `skip_from(0)` for a
+  string or object held by the first argument. Passing `std::nullopt`
+  to `skip_from` selects the receiver.
   The selector must have a valid `Ret` and an entry that cannot be revisited
   by a bytecode branch. Constructors and generator frames are outside the
   before-hook contract.
@@ -345,6 +347,79 @@ auto result = plan.install(module, generated_profile());
   the binding-only React Native 0.76 profile, the same rule applies to return
   hooks, and literal substitution is unavailable.
 
+### Replace a normal return
+
+```cpp
+purehermes::ReturnOptions options{};
+options.all_values = true;
+options.capture_arguments = true;
+plan.on_return({bundle.function("loadValue").id},
+    [](purehermes::ReturnContext& call) {
+        if (call.result_kind() == purehermes::ValueKind::boolean)
+            call.set_result(true);
+        else if (call.result_kind() == purehermes::ValueKind::string ||
+                 call.result_kind() == purehermes::ValueKind::object)
+            call.set_result_from(0);
+    }, options);
+```
+
+`result_kind()` reports the original return type. `result()` supplies a
+copy of an original primitive value. Existing `on_return` registrations
+invoke the callback for numeric results by default. Set `all_values` to
+observe normal returns of any type. `set_result` accepts a Boolean, Number,
+null or undefined. With `capture_arguments`, `set_result_from` selects an
+existing JavaScript value from the active call frame. A missing argument
+leaves the original return in place. `std::nullopt` selects the receiver.
+
+The VM keeps the source value rooted until the hook copies it into the
+return slot. Objects preserve their JavaScript identity, and strings retain
+their full contents. The native callback uses existing VM strings and objects
+from that call frame.
+
+### Prepare new strings and objects
+
+Use `purehermes/jsi_values.h` in the native integration that has access to the
+target `facebook::jsi::Runtime`. Compile the library's small probe with the same
+Hermes compiler as the target. Load it as a separate buffer alongside the
+original app bundle.
+
+```sh
+hermesc -O -emit-binary -out root-probe.hbc hermes/tools/root_probe.js
+```
+
+```cpp
+#include <purehermes/jsi_values.h>
+
+namespace jsi = facebook::jsi;
+auto message = std::make_shared<purehermes::PreparedValue>();
+auto record = std::make_shared<purehermes::PreparedValue>();
+purehermes::HookPlan plan(bundle);
+plan.enable_prepared_values(purehermes::Bundle::read_file("root-probe.hbc"));
+plan.before({bundle.function("skipTarget").id}, [message](purehermes::BeforeContext& call) {
+    call.skip_prepared(*message);
+});
+purehermes::ReturnOptions options{};
+options.all_values = true;
+plan.on_return({bundle.function("returnTarget").id}, [record](purehermes::ReturnContext& call) {
+    call.set_prepared_result(*record);
+}, options);
+
+// Run after successful installation and before calling the target functions.
+purehermes::PreparedValues values(jsiRuntime, plan);
+*message = values.string("準備済み");
+jsi::Object object(jsiRuntime);
+object.setProperty(jsiRuntime, "ready", true);
+*record = values.object(std::move(object));
+```
+
+Prepare the values on the VM thread outside hook callbacks. Keep the
+`PreparedValues` owner alive for as long as the callbacks need those values and
+destroy it on the same thread before destroying the Runtime. The probe verifies
+the stock VM's JSI root slot. At return time the hook reads the current rooted
+value, so a GC between preparation and the callback is safe. Reusing a prepared
+object returns the same JavaScript object. A token from another Runtime or an
+expired token leaves the original call or return in place.
+
 To build the stock Android harness, configure `hermes/tests/android` with the
 same Android ARM64 toolchain as the device suite. Set
 `PUREHERMES_TEST_STOCK_DISPATCH=ON`, `REPOSITORY`, `VM_LIBRARY` and
@@ -352,8 +427,9 @@ same Android ARM64 toolchain as the device suite. Set
 `HERMES_SOURCE` and `HERMES_JSI_INCLUDE` to their header roots. Set
 `PUREHERMES_STOCK_PROFILE_DIR` to the directory containing the generated
 `profile.h` so the harness exercises the explicit profile route. Compile
-`hermes/tests/stock_fixture.js` once with the matching `hermesc -O -emit-binary`
-and pass the HBC to the existing JNI harness with `libtest.so`, fbjni and its
+`hermes/tests/stock_fixture.js` with the matching `hermesc -O -emit-binary` and
+place the separately compiled `root-probe.hbc` beside it. Pass the fixture
+HBC to the existing JNI harness with `libtest.so`, fbjni and its
 Java classes. The fixture runs through ordinary JavaScript and JSI on the
 stock VM and compares the loaded HBC bytes with the original buffer.
 

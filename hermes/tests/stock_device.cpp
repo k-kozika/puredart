@@ -1,11 +1,14 @@
 #include <dlfcn.h>
 #include <hermes/hermes.h>
+#include <jsi/instrumentation.h>
 #include <jsi/jsi.h>
+#include <purehermes/jsi_values.h>
 #include <purehermes/purehermes.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <stdexcept>
 #ifdef PUREHERMES_GENERATED_STOCK_PROFILE
 #include "profile.h"
@@ -43,6 +46,19 @@ static std::string run(const char* path) {
     const auto index_write_id = bundle.function("indexWrite").id;
     const auto fixed_index_read_id = bundle.function("fixedIndexRead").id;
     ph::HookPlan plan(bundle);
+    const auto probe_path = std::filesystem::path(path).parent_path() / "root-probe.hbc";
+    plan.enable_prepared_values(ph::Bundle::read_file(probe_path.string()));
+    struct PreparedResults {
+        ph::PreparedValue string;
+        ph::PreparedValue object;
+    };
+    auto prepared_results = std::make_shared<PreparedResults>();
+    plan.before({bundle.function("skipPreparedString").id}, [prepared_results](ph::BeforeContext& call) {
+        call.skip_prepared(prepared_results->string);
+    });
+    plan.before({bundle.function("skipPreparedObject").id}, [prepared_results](ph::BeforeContext& call) {
+        call.skip_prepared(prepared_results->object);
+    });
     plan.before({bundle.function("update").id}, [](ph::BeforeContext& context) {
         const auto arg = context.argument(0);
         if (!arg || !std::holds_alternative<double>(*arg)) return;
@@ -51,6 +67,39 @@ static std::string run(const char* path) {
         else context.set_argument(0, input + 9);
     });
     plan.on_return({bundle.function("update").id}, [hits](ph::ReturnContext&) { ++*hits; });
+    plan.before({bundle.function("skipValue").id}, [](ph::BeforeContext& context) {
+        context.skip_from(0);
+    });
+    plan.before({bundle.function("skipReceiver").id}, [](ph::BeforeContext& context) {
+        context.skip_from(std::nullopt);
+    });
+    ph::ReturnOptions all_values{};
+    all_values.all_values = true;
+    plan.on_return({bundle.function("returnPreparedString").id},
+        [prepared_results](ph::ReturnContext& call) {
+            call.set_prepared_result(prepared_results->string);
+        }, all_values);
+    plan.on_return({bundle.function("returnPreparedObject").id},
+        [prepared_results](ph::ReturnContext& call) {
+            call.set_prepared_result(prepared_results->object);
+        }, all_values);
+    plan.on_return({bundle.function("booleanResult").id}, [](ph::ReturnContext& context) {
+        if (context.result_kind() == ph::ValueKind::boolean)
+            context.set_result(!std::get<bool>(*context.result()));
+    }, all_values);
+    ph::ReturnOptions with_arguments = all_values;
+    with_arguments.capture_arguments = true;
+    plan.on_return({bundle.function("stringResult").id}, [](ph::ReturnContext& context) {
+        if (context.result_kind() == ph::ValueKind::string)
+            context.set_result_from(0);
+    }, with_arguments);
+    plan.on_return({bundle.function("objectResult").id}, [](ph::ReturnContext& context) {
+        if (context.result_kind() == ph::ValueKind::object)
+            context.set_result_from(0);
+    }, with_arguments);
+    plan.on_return({bundle.function("numberOnlyResult").id}, [](ph::ReturnContext& context) {
+        context.set_result(false);
+    });
     plan.watch_properties([=](ph::PropertyContext& context) {
         const auto id = context.function_id();
         if (id != read_id && id != write_id && id != write_catch_id &&
@@ -105,13 +154,82 @@ static std::string run(const char* path) {
     auto setter = call("throwingObject").asObject(rt);
     check(call("writeAndCatch", setter, 37.).asNumber() == 37, "restore on caught setter exception");
     check(rt.global().getProperty(rt, "setterInput").asNumber() == 47, "setter receives replacement");
+    auto replacement = jsi::String::createFromUtf8(rt, "差し替え 🧪");
+    const auto skipped_bodies = [&] { return rt.global().getProperty(rt, "skippedBodies").asNumber(); };
+    check(skipped_bodies() == 0, "managed skip counter initialized");
+    auto skipped_boolean = call("skipValue", true);
+    check(skipped_boolean.isBool() && skipped_boolean.getBool(), "skip with Boolean argument");
+    check(skipped_bodies() == 0, "Boolean skip omits body");
+    check(call("skipValue", replacement).asString(rt).utf8(rt) == "差し替え 🧪",
+          "skip with string argument");
+    check(skipped_bodies() == 0, "string skip omits body");
+    check(jsi::Object::strictEquals(rt, call("skipValue", object).asObject(rt), object),
+          "skip with object argument");
+    check(skipped_bodies() == 0, "object skip omits body");
+    auto receiver = rt.global().getPropertyAsFunction(rt, "skipReceiver");
+    check(jsi::Object::strictEquals(rt, receiver.callWithThis(rt, object).asObject(rt), object),
+          "skip with object receiver");
+    check(skipped_bodies() == 0, "receiver skip omits body");
+    check(call("skipValue").asString(rt).utf8(rt) == "original", "skip with missing source");
+    check(!call("booleanResult", 7.).getBool() && call("booleanResult", 3.).getBool(),
+          "replace Boolean result");
+    check(call("stringResult", replacement).asString(rt).utf8(rt) == "差し替え 🧪",
+          "replace string result");
+    check(call("stringResult").asString(rt).utf8(rt) == "original string",
+          "missing replacement leaves original result");
+    check(jsi::Object::strictEquals(rt, call("objectResult", object).asObject(rt), object),
+          "replace object result without cloning");
+    auto returned_object = call("keepReturnedObject").asObject(rt);
+    rt.instrumentation().collectGarbage("purehermes result replacement");
+    check(returned_object.getProperty(rt, "marker").asNumber() == 73,
+          "replaced object from JavaScript survives GC");
+    check(call("numberOnlyResult").asString(rt).utf8(rt) == "number-only",
+          "legacy numeric callback does not fire on a string");
     auto second = facebook::hermes::makeHermesRuntime();
     second->evaluateJavaScript(buffer, path);
     check(second->global().getPropertyAsFunction(*second, "update").call(*second, 2.).asNumber() ==
               12 && *hits == 3, "independent runtime");
+    {
+        ph::PreparedValues prepared(rt, plan);
+        prepared_results->string = prepared.string("新しい文字列 🧪");
+        jsi::Object new_object(rt);
+        jsi::Object payload(rt);
+        payload.setProperty(rt, "marker", 208.);
+        new_object.setProperty(rt, "payload", std::move(payload));
+        prepared_results->object = prepared.object(std::move(new_object));
+
+        rt.instrumentation().collectGarbage("purehermes prepared roots");
+        check(call("skipPreparedString").asString(rt).utf8(rt) == "新しい文字列 🧪",
+              "return a new string from skip with zero arguments");
+        auto skipped = call("skipPreparedObject").asObject(rt);
+        check(rt.global().getProperty(rt, "preparedSkipBodies").asNumber() == 0,
+              "prepared skip omits both bodies");
+        check(call("returnPreparedString").asString(rt).utf8(rt) == "新しい文字列 🧪",
+              "replace a zero-argument return with a new string");
+        auto returned = call("callPreparedFromJS").asObject(rt);
+        check(jsi::Object::strictEquals(rt, skipped, returned), "prepared object identity");
+        check(returned.getPropertyAsObject(rt, "payload").getProperty(rt, "marker").asNumber() ==
+                  208, "new nested object survives GC before either hook");
+
+        auto other = second->global().getPropertyAsFunction(*second, "returnPreparedObject")
+            .call(*second).asObject(*second);
+        check(other.getProperty(*second, "original").asString(*second).utf8(*second) ==
+                  "return object baseline", "prepared value is restricted to its runtime");
+        prepared_results->string = prepared.string({});
+        check(call("skipPreparedString").asString(rt).utf8(rt).empty() &&
+              call("returnPreparedString").asString(rt).utf8(rt).empty(), "prepared empty string");
+        check(rt.global().getProperty(rt, "preparedSkipBodies").asNumber() == 0,
+              "empty string skip omits the body");
+    }
+    check(call("skipPreparedString").asString(rt).utf8(rt) == "skip string baseline" &&
+              rt.global().getProperty(rt, "preparedSkipBodies").asNumber() == 1,
+          "expired prepared value falls through to the body");
+    check(call("returnPreparedString").asString(rt).utf8(rt) == "return string baseline",
+          "expired prepared value preserves the original return");
     check(std::equal(bytes.begin(), bytes.end(), buffer->data()), "original HBC bytes");
     return "PASS HBC " + std::to_string(bundle.version()) +
-        " stock before/skip and property access, page size " + std::to_string(sysconf(_SC_PAGESIZE));
+        " stock before/skip, prepared results and property access, page size " +
+        std::to_string(sysconf(_SC_PAGESIZE));
 }
 
 #ifdef PUREHERMES_STOCK_TEST_JNI

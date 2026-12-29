@@ -30,6 +30,8 @@ struct HookPlan::Impl {
     };
     std::vector<BeforeHook> before_hooks;
     std::function<void(PropertyContext&)> property_hook;
+    std::optional<Bundle> probe;
+    size_t probe_return{};
     std::vector<std::pair<uint32_t, std::string>> strings;
     bool sealed = false;
     explicit Impl(Bundle b) : bundle(std::move(b)) {}
@@ -87,13 +89,37 @@ HookPlan& HookPlan::watch_properties(std::function<void(PropertyContext&)> fn) {
     impl_->property_hook = std::move(fn);
     return *this;
 }
+HookPlan& HookPlan::enable_prepared_values(Bundle probe) {
+    if (impl_->sealed) throw std::logic_error("plan already installed");
+    if (impl_->probe || probe.version() != impl_->bundle.version() ||
+        probe.bytes() == impl_->bundle.bytes() || probe.functions().size() != 2)
+        throw std::invalid_argument("prepared values require a separate, matching HBC probe");
+    const auto& function = probe.function("purehermesRootProbe");
+    const auto& instructions = function.instructions;
+    if (function.id != 1 || function.kind != 0 || instructions.size() != 2 ||
+        instructions[0].name != "LoadParam" ||
+        instructions[0].operands != std::vector<int64_t>{0, 1} ||
+        instructions[1].name != "Ret" || instructions[1].operands != std::vector<int64_t>{0})
+        throw std::invalid_argument("invalid prepared value probe instructions");
+    impl_->probe_return = size_t(function.offset) + instructions[1].offset;
+    impl_->probe.emplace(std::move(probe));
+    return *this;
+}
 #ifndef PUREHERMES_ANDROID_RUNTIME
 InstallResult HookPlan::install(HermesModule, const RuntimeProfile&) noexcept {
     return {InstallState::unsupported, "runtime hooks require Android ARM64"};
 }
+std::shared_ptr<const detail::PreparedRoot> HookPlan::prepare_root(
+    const void*, ValueKind, const std::function<void()>&) const {
+    throw std::runtime_error("prepared values require Android ARM64");
+}
+const Bundle& HookPlan::preparation_probe() const {
+    throw std::runtime_error("prepared values require Android ARM64");
+}
 #endif
 }  // namespace purehermes
 #ifdef PUREHERMES_ANDROID_RUNTIME
+#include <dlfcn.h>
 #include <elf.h>
 #include <purenative/hook.h>
 #include <sys/mman.h>
@@ -106,8 +132,15 @@ InstallResult HookPlan::install(HermesModule, const RuntimeProfile&) noexcept {
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 namespace purehermes {
+struct detail::PreparedRoot {
+    const uint64_t* value;
+    const void* plan;
+    uintptr_t runtime;
+    std::thread::id thread;
+};
 namespace {
 struct AsciiRef {
     const char* data;
@@ -156,6 +189,7 @@ std::optional<PrimitiveValue> primitive_value(uint64_t bits) {
         case 0xfffa000000000000ULL: return Undefined{};
         case 0xfffa800000000000ULL: return Null{};
         case 0xfffb000000000000ULL: return false;
+        case 0xfffb000000000001ULL: return true;
         case 0xfffb400000000000ULL: return true;
         default: break;
     }
@@ -164,15 +198,45 @@ std::optional<PrimitiveValue> primitive_value(uint64_t bits) {
     memcpy(&value, &bits, sizeof(value));
     return value;
 }
-uint64_t primitive_bits(const PrimitiveValue& value) noexcept {
+ValueKind value_kind(uint64_t bits, const std::optional<PrimitiveValue>& primitive) noexcept {
+    if (primitive) {
+        if (std::holds_alternative<double>(*primitive)) return ValueKind::number;
+        if (std::holds_alternative<bool>(*primitive)) return ValueKind::boolean;
+        if (std::holds_alternative<Null>(*primitive)) return ValueKind::null;
+        return ValueKind::undefined;
+    }
+    if (bits >> 48 == 0xfffd) return ValueKind::string;
+    if (bits >> 48 == 0xffff) return ValueKind::object;
+    return ValueKind::other;
+}
+uint64_t primitive_bits(const PrimitiveValue& value, uint32_t hbc_version) noexcept {
     if (std::holds_alternative<Undefined>(value)) return 0xfffa000000000000ULL;
     if (std::holds_alternative<Null>(value)) return 0xfffa800000000000ULL;
-    if (auto b = std::get_if<bool>(&value))
-        return *b ? 0xfffb400000000000ULL : 0xfffb000000000000ULL;
+    if (auto b = std::get_if<bool>(&value)) {
+        // The supported 96/97 VMs use bit zero. 98/99 use bit 46.
+        const uint64_t truth = hbc_version <= 97 ? 1 : (uint64_t{1} << 46);
+        return 0xfffb000000000000ULL | (*b ? truth : 0);
+    }
     double number = std::get<double>(value);
     if (std::isnan(number)) number = std::numeric_limits<double>::quiet_NaN();
     uint64_t bits;
     memcpy(&bits, &number, sizeof(bits));
+    return bits;
+}
+std::optional<uint64_t> replacement_bits(const detail::ResultReplacement& replacement,
+                                         uintptr_t frame,
+                                         const RuntimeProfile& profile) noexcept {
+    if (const auto* primitive = std::get_if<PrimitiveValue>(&replacement))
+        return primitive_bits(*primitive, profile.hbc_version);
+    const auto source = std::get_if<detail::FrameSource>(&replacement);
+    if (!source) return std::nullopt;
+    const auto* receiver = reinterpret_cast<const uint64_t*>(
+        frame + profile.arguments.this_offset);
+    // The context checked this slot against the captured frame. Read it only
+    // at commit, while the VM still roots any referenced string or object.
+    const uint64_t bits = source->argument ? *(receiver - *source->argument - 1) : *receiver;
+    const auto tag = bits >> 48;
+    if (tag == 0xfff9 || tag == 0xfffc) return std::nullopt;  // Empty/invalid, native.
     return bits;
 }
 uint32_t hash(AsciiRef s) {
@@ -261,6 +325,61 @@ struct RuntimeAccess {
         std::array<uintptr_t, 256> handlers{};
         std::vector<bool> distinct_bodies;
     };
+    struct RootProbe {
+        const HookPlan::Impl* plan;
+        const void* managed_value;
+        ValueKind kind;
+        const uint64_t* value{};
+        uintptr_t runtime{};
+    };
+    static RootProbe*& active_probe() noexcept {
+        static thread_local RootProbe* probe = nullptr;
+        return probe;
+    }
+    static bool capture_probe(Slot& s, const uint64_t* regs, uintptr_t ip,
+                              uintptr_t frame) noexcept {
+        auto* probe = active_probe();
+        if (!probe || probe->plan != s.plan.get() || ip < s.plan->probe_return) return false;
+        const auto base = ip - s.plan->probe_return;
+        const auto& bytes = s.plan->probe->bytes();
+        if (!mapped(base, bytes.size()) ||
+            memcmp(reinterpret_cast<const void*>(base), bytes.data(), bytes.size()))
+            return false;
+
+        // The stock JSI ManagedValue has a vptr, a refcount, then the pinned HV64 slot.
+        // Verify both ownership and the actual live slot against the probe Ret.
+        constexpr size_t value_offset = 16;
+        const auto address = reinterpret_cast<uintptr_t>(probe->managed_value);
+        if (!mapped(address, value_offset + sizeof(uint64_t))) return true;
+        const void* vtable = nullptr;
+        memcpy(&vtable, probe->managed_value, sizeof(vtable));
+        Dl_info owner{};
+        if (!dladdr(vtable, &owner) || reinterpret_cast<uintptr_t>(owner.dli_fbase) != s.base)
+            return true;
+        const auto* slot = reinterpret_cast<const uint64_t*>(address + value_offset);
+        uint64_t rooted;
+        memcpy(&rooted, slot, sizeof(rooted));
+        uint64_t returned;
+        memcpy(&returned, reinterpret_cast<const void*>(frame), sizeof(returned));
+        if (rooted == returned && value_kind(rooted, std::nullopt) == probe->kind) {
+            probe->value = slot;
+            probe->runtime = regs[s.profile.dispatch.runtime_register];
+        }
+        return true;
+    }
+    static std::optional<uint64_t> resolve_replacement(
+        const detail::ResultReplacement& replacement, const Slot& s,
+        const uint64_t* regs, uintptr_t frame) noexcept {
+        const auto* token = std::get_if<PreparedValue>(&replacement);
+        if (!token) return replacement_bits(replacement, frame, s.profile);
+        const auto root = token->root_.lock();
+        if (!root || root->plan != s.plan.get() || root->thread != std::this_thread::get_id() ||
+            root->runtime != regs[s.profile.dispatch.runtime_register])
+            return std::nullopt;
+        uint64_t bits;
+        memcpy(&bits, root->value, sizeof(bits));
+        return bits;
+    }
     static std::array<Slot, 8>& slots() {
         static auto* a = new std::array<Slot, 8>;
         return *a;
@@ -476,7 +595,8 @@ struct RuntimeAccess {
                 auto context = operation.context;
                 context.value_ = primitive_value(*operation.value);
                 notify_property(s, context);
-                if (context.replacement_) *operation.value = primitive_bits(*context.replacement_);
+                if (context.replacement_)
+                    *operation.value = primitive_bits(*context.replacement_, s.profile.hbc_version);
             }
         }
 
@@ -502,7 +622,7 @@ struct RuntimeAccess {
         auto* locals = reinterpret_cast<uint64_t*>(frame);
         if (b.before && offset == 0 &&
             *reinterpret_cast<const uint64_t*>(frame + s.profile.dispatch.new_target_offset) ==
-                primitive_bits(Undefined{})) {
+                primitive_bits(Undefined{}, s.profile.hbc_version)) {
             ReturnContext snapshot;
             snapshot_arguments(snapshot, frame, s.profile.arguments);
             if (snapshot.argument_count_) {
@@ -519,11 +639,12 @@ struct RuntimeAccess {
                 }
                 in_callback = false;
                 if (context.skip_) {
+                    const auto result = resolve_replacement(*context.skip_, s, regs, frame);
                     // Use a real Ret in the same CodeBlock so the VM owns the unwind.
                     const auto ret = b.start + f.returns.front();
                     auto reg = *reinterpret_cast<const uint8_t*>(ret + 1);
-                    if (reg < f.registers) {
-                        locals[reg] = primitive_bits(*context.skip_);
+                    if (result && reg < f.registers) {
+                        locals[reg] = *result;
                         regs[s.profile.ip_register] = ret;
                         return s.base + s.profile.ret_handler_rva;
                     }
@@ -531,7 +652,8 @@ struct RuntimeAccess {
                 auto* arguments = reinterpret_cast<uint64_t*>(frame + s.profile.arguments.this_offset);
                 for (size_t i = 0; i < context.changes_.size(); ++i)
                     if (context.changes_[i])
-                        *(arguments - i - 1) = primitive_bits(*context.changes_[i]);
+                        *(arguments - i - 1) =
+                            primitive_bits(*context.changes_[i], s.profile.hbc_version);
             }
         }
         if (!s.plan->property_hook) return 0;
@@ -585,7 +707,7 @@ struct RuntimeAccess {
             if (context.replacement_) {
                 operation.restore = original;
                 pending.push_back(operation);
-                *value = primitive_bits(*context.replacement_);
+                *value = primitive_bits(*context.replacement_, s.profile.hbc_version);
             }
         }
         return 0;
@@ -598,6 +720,7 @@ struct RuntimeAccess {
             s.handlers[*reinterpret_cast<const uint8_t*>(ip)] : ret;
         if (in_callback) return handler;
         try {
+            if (handler == ret && capture_probe(s, regs, ip, frame)) return handler;
             if (s.profile.dispatch.opcode_count)
                 if (auto target = dispatch_extended(s, regs, ip, frame)) return target;
             if (handler != ret) return handler;
@@ -614,10 +737,11 @@ struct RuntimeAccess {
                     }
                     auto* value = reinterpret_cast<uint64_t*>(
                         frame + size_t(*reinterpret_cast<const uint8_t*>(ip + 1)) * 8);
-                    if (*value >= 0xfff9000000000000ULL) continue;  // HV64 numeric tag contract.
-                    ReturnContext context;
-                    memcpy(&context.result_, value, 8);
                     const auto& hook = s.plan->hooks[b.hook];
+                    if (!hook.options.all_values && *value >= 0xfff9000000000000ULL) continue;
+                    ReturnContext context;
+                    context.result_ = primitive_value(*value);
+                    context.kind_ = value_kind(*value, context.result_);
                     lock.unlock();
                     if (hook.options.capture_arguments)
                         snapshot_arguments(context, frame, s.profile.arguments);
@@ -626,14 +750,13 @@ struct RuntimeAccess {
                     try {
                         (*callback)(context);
                     } catch (...) {
-                        context.changed_ = false;
+                        context.replacement_.reset();
                     }
                     in_callback = false;
-                    if (context.changed_) {
-                        if (std::isnan(context.result_))
-                            context.result_ = std::numeric_limits<double>::quiet_NaN();
-                        memcpy(value, &context.result_, 8);
-                    }
+                    if (context.replacement_)
+                        if (auto result =
+                                resolve_replacement(*context.replacement_, s, regs, frame))
+                            *value = *result;
                     break;
                 }
         } catch (...) {
@@ -670,6 +793,30 @@ extern "C" __attribute__((visibility("hidden"))) uintptr_t ph_dispatch(uint64_t*
                                                                        size_t index) noexcept {
     return RuntimeAccess::dispatch(regs, index);
 }
+const Bundle& HookPlan::preparation_probe() const {
+    if (!impl_->sealed || !impl_->probe)
+        throw std::logic_error("install a plan with a prepared value probe first");
+    if (in_callback || RuntimeAccess::active_probe())
+        throw std::logic_error("prepare values outside Hermes hook callbacks");
+    return *impl_->probe;
+}
+std::shared_ptr<const detail::PreparedRoot> HookPlan::prepare_root(
+    const void* managed_value, ValueKind kind, const std::function<void()>& invoke) const {
+    preparation_probe();
+    auto& current = RuntimeAccess::active_probe();
+    if (!managed_value) throw std::invalid_argument("prepared value has no JSI root");
+    RuntimeAccess::RootProbe probe{impl_.get(), managed_value, kind};
+    struct ProbeScope {
+        RuntimeAccess::RootProbe*& current;
+        ~ProbeScope() { current = nullptr; }
+    } scope{current};
+    current = &probe;
+    invoke();
+    if (!probe.value || !probe.runtime)
+        throw std::runtime_error("prepared value probe could not verify the stock VM root");
+    return std::make_shared<detail::PreparedRoot>(
+        detail::PreparedRoot{probe.value, impl_.get(), probe.runtime, std::this_thread::get_id()});
+}
 InstallResult HookPlan::install(HermesModule module, const RuntimeProfile& p) noexcept {
     try {
         if (impl_->sealed) return {InstallState::rejected, "plan already installed"};
@@ -678,7 +825,7 @@ InstallResult HookPlan::install(HermesModule module, const RuntimeProfile& p) no
             module_at(module.base).build_id != p.build_id || module.build_id != p.build_id)
             return {InstallState::rejected, "VM build ID, ABI or HBC mismatch"};
         const bool binding_only = !p.function_codeblock_offset;
-        const bool extended = !impl_->before_hooks.empty() || bool(impl_->property_hook) ||
+        const bool extended = !impl_->before_hooks.empty() || bool(impl_->property_hook) || impl_->probe ||
             (binding_only && !impl_->hooks.empty());
         if (!extended && impl_->hooks.empty() && impl_->strings.empty())
             return {InstallState::rejected, "empty hook plan"};
