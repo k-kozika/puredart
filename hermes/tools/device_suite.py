@@ -45,7 +45,7 @@ def symbol_profile(vm, version, output, llvm, python):
 
 def stripped_profile(vm, version, work, llvm, python):
     if version not in COMPLETE_VERSIONS:
-        raise ValueError("complete stripped profiles support HBC 98 and 99")
+        raise ValueError("complete stripped profiles support HBC 96, 97, 98 and 99")
     stripped = work / vm.name
     sectionless = work / f"sectionless-{vm.name}"
     if vm.resolve() in {stripped.resolve(), sectionless.resolve()}:
@@ -242,11 +242,11 @@ if __name__ == "__main__":
     p.add_argument(
         "--stripped-profile",
         action="store_true",
-        help="derive the HBC 98/99 test profile from ELF load segments and verify it against DWARF",
+        help="derive the HBC test profile from ELF load segments and verify it against DWARF",
     )
     a = p.parse_args()
     if a.stripped_profile and any(v not in COMPLETE_VERSIONS for v in a.versions):
-        p.error("--stripped-profile requires --versions 98 and/or 99")
+        p.error("--stripped-profile requires supported HBC versions 96 through 99")
     sdk = find_sdk(a.sdk)
     ndk = find_ndk(a.ndk, sdk=sdk, version="27.1.12297006")
     for v in a.versions:

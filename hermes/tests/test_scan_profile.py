@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -10,8 +11,10 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "tools"
 sys.path.insert(0, str(TOOLS))
+from profile_fields import validate_profile
 from runtime_profile import branch_target, fingerprint
 from scan_profile import ElfImage, format_pins, scan
+from toolchains import toolchain
 
 
 def fixture_assembly(version, *, tables=1, clobber=False):
@@ -210,6 +213,173 @@ class StrippedElfTests(unittest.TestCase):
         self.assertEqual(report["status"], "candidate")
         self.assertEqual(report["hbc_version"], 99)
         self.assertEqual(apk.read_bytes(), before)
+
+    def legacy_vm(self, version):
+        root = toolchain(version)
+        vm = root / (
+            "android/API/hermes/libhermes.so"
+            if version == 96
+            else "android/lib/libhermesvm.so"
+        )
+        if not vm.is_file():
+            self.skipTest(f"locked HBC {version} VM has not been built")
+        return vm
+
+    def make_stripped(self, vm, name):
+        stripped = self.work / name
+        subprocess.run(
+            ["llvm-strip", "--strip-all", "-o", stripped, vm], check=True
+        )
+        return stripped
+
+    def test_legacy_complete_profiles(self):
+        expected_arguments = {
+            96: {"count_offset": -40, "this_offset": -64},
+            97: {"count_offset": -56, "this_offset": -80},
+        }
+        stable_fields = (
+            "hbc_version",
+            "ip_register",
+            "frame_register",
+            "factory_sret",
+            "lazy_has_runtime",
+            "closure_offset",
+            "function_codeblock_offset",
+            "module_runtime_offset",
+            "pointer_key_offset",
+            "factory_instruction",
+            "map_instruction",
+            "destructor_instruction",
+            "lazy_instruction",
+            "symbol_handle_instruction",
+        )
+        for version in (96, 97):
+            with self.subTest(version=version):
+                vm = self.legacy_vm(version)
+                stripped = self.make_stripped(vm, f"legacy{version}.so")
+                output = self.work / f"legacy{version}.json"
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        TOOLS / "scan_profile.py",
+                        stripped,
+                        "--version",
+                        str(version),
+                        "--emit-profile",
+                        output,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(
+                    result.returncode, 0, result.stderr + result.stdout
+                )
+                report = json.loads(result.stdout)
+                profile = json.loads(output.read_text())
+                self.assertEqual(profile, report["profile"])
+                validate_profile(profile)
+                expected = json.loads(
+                    (ROOT / "profiles" / f"hbc{version}.json").read_text()
+                )
+                for key in stable_fields:
+                    self.assertEqual(profile[key], expected[key], key)
+                self.assertIs(profile["factory_sret"], False)
+                self.assertIs(profile["lazy_has_runtime"], False)
+                self.assertEqual(profile["module_runtime_offset"], 16)
+                self.assertEqual(profile["arguments"], expected_arguments[version])
+                auto = subprocess.run(
+                    [
+                        sys.executable,
+                        TOOLS / "scan_profile.py",
+                        stripped,
+                        "--emit-profile",
+                        self.work / f"legacy{version}-auto.json",
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(auto.returncode, 0, auto.stderr + auto.stdout)
+                self.assertEqual(json.loads(auto.stdout)["profile"], profile)
+
+    def test_legacy_mismatch_preserves_outputs(self):
+        vm = self.legacy_vm(97)
+        stripped = self.make_stripped(vm, "legacy97-baseline.so")
+        baseline = scan(stripped, 97, complete=True)["profile"]
+        rva = baseline["symbol_handle_rva"]
+        with ElfImage(stripped, read_symbols=False) as image:
+            offset = next(
+                seg["p_offset"] + rva - seg["p_vaddr"]
+                for seg in image.elf.iter_segments()
+                if seg["p_type"] == "PT_LOAD"
+                and seg["p_vaddr"] <= rva < seg["p_vaddr"] + seg["p_filesz"]
+            )
+        patched = bytearray(stripped.read_bytes())
+        patched[offset : offset + 4] = struct.pack(
+            "<I", struct.unpack("<I", patched[offset : offset + 4])[0] ^ 1
+        )
+        mismatch = self.work / "legacy97-mismatch.so"
+        mismatch.write_bytes(patched)
+        output = self.work / "mismatch.json"
+        output.write_text("previous JSON")
+        output.with_suffix(".h").write_text("previous header")
+        result = subprocess.run(
+            [
+                sys.executable,
+                TOOLS / "scan_profile.py",
+                mismatch,
+                "--version",
+                "97",
+                "--emit-profile",
+                output,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        report = json.loads(result.stdout)
+        self.assertIn("profile_error", report)
+        self.assertNotIn("profile", report)
+        self.assertEqual(output.read_text(), "previous JSON")
+        self.assertEqual(output.with_suffix(".h").read_text(), "previous header")
+
+    def test_legacy_apk_emits_profile(self):
+        for version in (96, 97):
+            with self.subTest(version=version):
+                vm = self.legacy_vm(version)
+                stripped = self.make_stripped(vm, f"legacy-apk{version}.so")
+                apk = self.work / f"legacy-apk{version}.apk"
+                hbc = ROOT / "tests/fixtures" / f"v{version}.hbc"
+                entry = (
+                    "lib/arm64-v8a/libhermes.so"
+                    if version == 96
+                    else "lib/arm64-v8a/libhermesvm.so"
+                )
+                with ZipFile(apk, "w") as zip_file:
+                    zip_file.write(stripped, entry)
+                    zip_file.write(hbc, "assets/index.android.bundle")
+                before = apk.read_bytes()
+                output = self.work / f"legacy-apk{version}.json"
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        TOOLS / "scan_profile.py",
+                        apk,
+                        "--emit-profile",
+                        output,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(
+                    result.returncode, 0, result.stderr + result.stdout
+                )
+                report = json.loads(result.stdout)
+                self.assertEqual(report["hbc_version"], version)
+                self.assertEqual(
+                    json.loads(output.read_text()),
+                    scan(stripped, version, complete=True)["profile"],
+                )
+                self.assertEqual(apk.read_bytes(), before)
 
 
 if __name__ == "__main__":

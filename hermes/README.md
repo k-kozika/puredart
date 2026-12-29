@@ -178,7 +178,11 @@ diagnostics from stripped and sectionless copies. The detected table address
 and Ret slot matched the table symbol and relocation in the unstripped build.
 The stripped HBC 97 library ran the original fixture through JSI on Android 15
 with 16 KiB pages. These checks cover diagnostic scanning and baseline VM
-execution.
+execution. Complete stripped profiles for the locked HBC 96/97 builds were
+also compared with the symbol/DWARF extractor and matched all profile fields.
+Those old-ABI profiles include the runtime module offset and pointer
+encryption key offset derived from the destructor and Call handler, plus the
+frame argument layout when the `LoadParam` sequence is verified.
 
 ### Observing arguments at return
 
@@ -215,18 +219,23 @@ status and leave output files untouched. The JSON report on stdout identifies
 the failure or lists the instructions and calls that supported the profile.
 
 Complete generation supports the reviewed Android ARM64 release code shapes
-from `com.facebook.hermes:hermes-android:250829098.0.19` and
-`260318099.0.9`. The matcher uses function-body fingerprints that omit
-linker address immediates, plus the ASCII registration call chain and the
-interpreter's Ret, Call and GetParentEnvironment handlers. All addresses,
-member offsets and entry instructions come from the input. The Build ID
-is carried into the generated profile for runtime identity checks. Profile
-generation uses no symbol, debug information, or Build ID catalog. Compiler
-and VM changes that alter a reviewed instruction sequence are rejected.
-HBC 96/97 and other HBC 98/99 code shapes can still use the diagnostic scan.
-For example, the HBC 99 Android debug build `260318099.0.5` matched the
-diagnostic scan. Complete generation rejected it because it could not verify
-the IP register at Ret handler entry, and produced neither output file.
+from HBC 96 and 97 plus `com.facebook.hermes:hermes-android:250829098.0.19`
+and `260318099.0.9` for HBC 98 and 99. The matcher uses function-body
+fingerprints that omit linker address immediates, plus the ASCII registration
+call chain and the interpreter's Ret, Call and closure environment handlers.
+HBC 96/97 inlines string mapping, uses direct CodeBlock factory returns,
+registers lazy strings without a Runtime argument, and decodes CodeBlock
+pointers with the runtime's XOR key; the scanner verifies those distinct
+paths and derives the module runtime and key offsets from the matching
+instructions. All addresses, member offsets and entry instructions come from
+the input. The Build ID is carried into the generated profile for runtime
+identity checks. Profile generation uses no symbol, debug information, or
+Build ID catalog. Compiler and VM changes that alter a reviewed instruction
+sequence are rejected. Other HBC 96–99 code shapes can still use the
+diagnostic scan. For example, the HBC 99 Android debug build
+`260318099.0.5` matched the diagnostic scan. Complete generation rejected it
+because it could not verify the IP register at Ret handler entry, and produced
+neither output file.
 
 The ARM64 runtime harness was exercised against the generated profiles with the
 checked-in HBC fixtures, including numeric returns, ASCII string replacement
@@ -248,7 +257,7 @@ set `LD_LIBRARY_PATH` to the library directory and run:
 dalvikvm64 -cp classes.dex org.purehermes.test.MainActivity /path/to/fixture.hbc
 ```
 
-For a reviewed HBC 98 or 99 build with debug information, the device harness
+For a reviewed HBC 96–99 build with debug information, the device harness
 can generate an ELF fixture with the entire section table removed. It derives
 the runtime profile from that fixture, compares the result with an independent
 symbol/DWARF extraction, and verifies a loadable stripped copy with the
@@ -257,7 +266,7 @@ required by Android's linker. Run the harness with a matching toolchain:
 
 ```sh
 uv run --locked --group build python hermes/tools/device_suite.py \
-  --versions 98 99 --stripped-profile
+  --versions 96 97 98 99 --stripped-profile
 ```
 
 The stripped-ELF fixture tests use the NDK LLVM tools on `PATH`.

@@ -116,5 +116,105 @@
         "sha256": "3714fa50ca39216f7a572bd4544975c57d74eba696a5667159eb04ca6b0d1780"
       }
     }
+  },
+  {
+    "name": "hermes-96-2afc7b09",
+    "functions": {
+      "factory": {
+        "prefix": [
+          "a9bb7bfd",
+          "f9000bf9",
+          "a9025ff8"
+        ],
+        "words": 57,
+        "sha256": "e28aa2ba7ac7c937d5eb0c3ad8f069e3cfe2f067f380b84af627765f6d7a9571"
+      },
+      "map_string": {
+        "prefix": [
+          "a9bc7bfd",
+          "f9000bf7",
+          "a90257f6"
+        ],
+        "words": 89,
+        "sha256": "4c998b12690311f25d3471cf8973ce0a66d879780ba870089e08f6ba8107b2c0"
+      },
+      "destructor": {
+        "prefix": [
+          "a9bc7bfd",
+          "f9000bf7",
+          "a90257f6"
+        ],
+        "words": 86,
+        "sha256": "6f38aedf4b9b6555e1fc8ddba9a76d8a47520a8b38b4716589ac7aa8833731c0"
+      },
+      "lazy_string": {
+        "prefix": [
+          "a9bb7bfd",
+          "f9000bf9",
+          "a9025ff8"
+        ],
+        "words": 105,
+        "sha256": "5a3f54667f6dc3c2f1f7984d4e0c24ae906266377405fc5406aa5309742f1c12"
+      },
+      "symbol_handle": {
+        "prefix": [
+          "a9be7bfd",
+          "f9000bf3",
+          "910003fd"
+        ],
+        "words": 29,
+        "sha256": "e086ed17a27d0602004c69658035cc3a6275dea0bfaa40b249d2870c052c0079"
+      }
+    }
+  },
+  {
+    "name": "hermes-97-16b5ada8",
+    "functions": {
+      "factory": {
+        "prefix": [
+          "a9bc7bfd",
+          "a9015ff8",
+          "a90257f6"
+        ],
+        "words": 54,
+        "sha256": "64d5d32326d1ba5ced1806e1a528b91a9f99e5da27c0423d9e685aa39015ee03"
+      },
+      "map_string": {
+        "prefix": [
+          "a9bc7bfd",
+          "f9000bf7",
+          "a90257f6"
+        ],
+        "words": 89,
+        "sha256": "317383b1d60528467a84aab4fc8efa723e25f1fcf3cbc51837872c954651c0c3"
+      },
+      "destructor": {
+        "prefix": [
+          "a9bc7bfd",
+          "f9000bf7",
+          "a90257f6"
+        ],
+        "words": 88,
+        "sha256": "cac4dfd6cd95ea7347b64e4a2d8cdaac5edd295181be8bc5ac22324c02c1bd14"
+      },
+      "lazy_string": {
+        "prefix": [
+          "a9bb7bfd",
+          "f9000bf9",
+          "a9025ff8"
+        ],
+        "words": 105,
+        "sha256": "2ac1ee8d57a66ddbe04231c5db82d136e021ce058e7a6d85447ef0ccd516c021"
+      },
+      "symbol_handle": {
+        "prefix": [
+          "a9be7bfd",
+          "f9000bf3",
+          "910003fd"
+        ],
+        "words": 29,
+        "sha256": "b3fa633a63e60ab8897aee300473fb81d38361c0ec0ab597a9a11778f80689f2"
+      }
+    }
   }
 ]

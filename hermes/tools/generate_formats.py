@@ -130,6 +130,9 @@ def generate(source_root, output):
                 (i for i, (n, _) in enumerate(opcodes) if n == "GetParentEnvironment"),
                 None,
             ),
+            "get_environment_opcode": next(
+                i for i, (n, _) in enumerate(opcodes) if n == "GetEnvironment"
+            ),
             "call_opcode": next(i for i, (n, _) in enumerate(opcodes) if n == "Call"),
             "load_param_opcode": next(
                 i for i, (n, _) in enumerate(opcodes) if n == "LoadParam"

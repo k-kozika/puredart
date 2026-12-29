@@ -5,6 +5,7 @@
     "ret_opcode": 92,
     "opcode_count": 192,
     "parent_environment_opcode": null,
+    "get_environment_opcode": 41,
     "call_opcode": 79,
     "load_param_opcode": 108
   },
@@ -14,6 +15,7 @@
     "ret_opcode": 104,
     "opcode_count": 197,
     "parent_environment_opcode": 42,
+    "get_environment_opcode": 43,
     "call_opcode": 93,
     "load_param_opcode": 116
   },
@@ -23,6 +25,7 @@
     "ret_opcode": 118,
     "opcode_count": 219,
     "parent_environment_opcode": 52,
+    "get_environment_opcode": 53,
     "call_opcode": 106,
     "load_param_opcode": 137
   },
@@ -32,6 +35,7 @@
     "ret_opcode": 118,
     "opcode_count": 220,
     "parent_environment_opcode": 52,
+    "get_environment_opcode": 53,
     "call_opcode": 106,
     "load_param_opcode": 137
   }
