@@ -11,6 +11,32 @@
 
 #include "purehermes/bytecode.h"
 #include "purehermes/metadata.h"
+
+namespace {
+
+bool reserved_cpp_name(const std::string& name) {
+    static const std::set<std::string> keywords = {
+        "alignas", "alignof", "and", "and_eq", "asm", "atomic_cancel", "atomic_commit",
+        "atomic_noexcept", "auto", "bitand", "bitor", "bool", "break", "case", "catch",
+        "char", "char8_t", "char16_t", "char32_t", "class", "compl", "concept", "const",
+        "consteval", "constexpr", "constinit", "const_cast", "continue", "co_await",
+        "co_return", "co_yield", "decltype", "default", "delete", "do", "double",
+        "dynamic_cast", "else", "enum", "explicit", "export", "extern", "false", "float",
+        "for", "friend", "goto", "if", "import", "inline", "int", "long", "module",
+        "mutable", "namespace", "new", "noexcept", "not", "not_eq", "nullptr", "operator",
+        "or", "or_eq", "private", "protected", "public", "reflexpr", "register",
+        "reinterpret_cast", "requires", "return", "short", "signed", "sizeof", "static",
+        "static_assert", "static_cast", "struct", "switch", "synchronized", "template",
+        "this", "thread_local", "throw", "true", "try", "typedef", "typeid", "typename",
+        "union", "unsigned", "using", "virtual", "void", "volatile", "wchar_t", "while",
+        "xor", "xor_eq",
+    };
+    if (keywords.count(name) || name.find("__") != std::string::npos) return true;
+    return name.size() > 1 && name[0] == '_' && name[1] >= 'A' && name[1] <= 'Z';
+}
+
+}  // namespace
+
 int main(int argc, char** argv) {
     try {
         if (argc < 2)
@@ -87,9 +113,10 @@ int main(int argc, char** argv) {
             for (const char* name : reserved) aliases.emplace(name);
             for (const auto& selection : selections)
                 if (!std::regex_match(selection.alias, std::regex("[A-Za-z_][A-Za-z0-9_]*")) ||
+                    reserved_cpp_name(selection.alias) ||
                     !aliases.insert(selection.alias).second)
                     throw std::runtime_error(
-                        "each selector requires a unique C++ identifier alias");
+                        "each selector requires a unique non-reserved C++ identifier alias");
         };
         auto check_output = [&](const std::string& path) {
             if (path.empty()) return;

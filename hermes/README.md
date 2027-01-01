@@ -39,7 +39,9 @@ The generated header owns a copy of the original HBC and exports
 Use `--string ID --alias NAME` instead to export a `StringSelector`.
 `--function-name NAME` and `--string-value TEXT` select unique exact matches.
 Repeat selectors with their own `--alias` to emit them together in one header,
-sharing a single unchanged HBC copy. Inspection
+sharing a single unchanged HBC copy. Aliases must be unique non-reserved C++
+identifiers; keywords, generated symbol names and implementation-reserved names
+(such as `__name` or `_Name`) are rejected. Inspection
 lists function IDs, body offsets, all normal return positions, strings, and
 string references in instructions and object/array literals. Duplicate function
 names are rejected by `Bundle::function(name)`; use the explicit ID in that case.

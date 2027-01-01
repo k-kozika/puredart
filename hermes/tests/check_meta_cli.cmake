@@ -22,6 +22,15 @@ foreach(mode IN ITEMS reserved duplicate missing)
         message(FATAL_ERROR "${mode} must fail without truncating existing metadata")
     endif()
 endforeach()
+foreach(reserved_alias IN ITEMS class return and co_await __reserved _Reserved)
+    execute_process(COMMAND "${TOOL}" "${FIXTURE}" --emit "${header}"
+        --function 1 --alias ${reserved_alias}
+        RESULT_VARIABLE status OUTPUT_QUIET ERROR_QUIET)
+    file(SHA256 "${header}" actual)
+    if(status EQUAL 0 OR NOT expected STREQUAL actual)
+        message(FATAL_ERROR "C++ reserved alias ${reserved_alias} must fail without truncating existing metadata")
+    endif()
+endforeach()
 file(SIZE "${FIXTURE}" size)
 execute_process(COMMAND "${CXX}" -std=c++17 "-I${INCLUDE}" "-I${WORK}"
     "-DEXPECTED_BYTES=${size}" -fsyntax-only "${CMAKE_CURRENT_LIST_DIR}/meta_consumer.cpp"
@@ -38,7 +47,7 @@ if(NOT status EQUAL 0)
 endif()
 file(SHA256 "${metadata_header}" metadata_expected)
 foreach(reserved IN ITEMS metadata digest offsets sizes returns properties functions
-        strings string_data)
+        strings string_data class return __reserved _Reserved)
     execute_process(COMMAND "${TOOL}" "${FIXTURE}" --emit-metadata "${metadata_header}"
         --function-name update --alias updater --string-value +1 --alias ${reserved}
         RESULT_VARIABLE status OUTPUT_QUIET ERROR_QUIET)
