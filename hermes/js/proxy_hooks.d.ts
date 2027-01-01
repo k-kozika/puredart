@@ -1,6 +1,6 @@
 declare function hookMethod(
   owner: object,
-  key: PropertyKey,
+  key: string | symbol,
   observe: (event: hookMethod.MethodEvent) => void,
 ): () => boolean;
 

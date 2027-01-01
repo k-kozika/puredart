@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <initializer_list>
 #include <iostream>
 #include <map>
 #include <regex>
@@ -81,8 +82,9 @@ int main(int argc, char** argv) {
             throw std::runtime_error("--emit and --emit-metadata are mutually exclusive");
         if (properties && metadata_output.empty())
             throw std::runtime_error("--properties requires --emit-metadata");
-        auto check_aliases = [&]() {
-            std::set<std::string> aliases{"bytes", "bundle"};
+        auto check_aliases = [&](std::initializer_list<const char*> reserved) {
+            std::set<std::string> aliases;
+            for (const char* name : reserved) aliases.emplace(name);
             for (const auto& selection : selections)
                 if (!std::regex_match(selection.alias, std::regex("[A-Za-z_][A-Za-z0-9_]*")) ||
                     !aliases.insert(selection.alias).second)
@@ -97,7 +99,7 @@ int main(int argc, char** argv) {
         };
         if (!output.empty()) {
             if (selections.empty()) throw std::runtime_error("emit requires selectors");
-            check_aliases();
+            check_aliases({"bytes", "bundle"});
             check_output(output);
             std::ofstream f(output);
             if (!f) throw std::runtime_error("cannot create metadata header");
@@ -121,7 +123,8 @@ int main(int argc, char** argv) {
         if (!metadata_output.empty()) {
             if (selections.empty() && !properties)
                 throw std::runtime_error("metadata emit requires selectors or --properties");
-            check_aliases();
+            check_aliases({"metadata", "digest", "offsets", "sizes", "returns", "properties",
+                           "functions", "strings", "string_data"});
             check_output(metadata_output);
             struct FunctionOut {
                 uint32_t id{}, offset{}, size{}, registers{};
@@ -270,17 +273,22 @@ int main(int argc, char** argv) {
                       << unsigned(s.identifier) << ", {0, 0, 0}},\n";
             }
             f << "};\n";
-            f << "inline constexpr char string_data[" << std::max<size_t>(1, string_data.size())
-              << "] = {";
+            // Escape every byte so arbitrary UTF-8 and embedded NULs never
+            // require narrowing integer conversions to a narrow char array.
+            f << "inline constexpr char string_data["
+              << (string_data.empty() ? 1 : string_data.size() + 1) << "] =";
             if (string_data.empty()) {
-                f << '0';
+                f << " \"\";\n";
             } else {
                 for (size_t i = 0; i < string_data.size(); ++i) {
-                    if (i % 24 == 0) f << '\n';
-                    f << unsigned(uint8_t(string_data[i])) << ',';
+                    if (i % 32 == 0) f << "\n    \"";
+                    const auto byte = static_cast<unsigned char>(string_data[i]);
+                    f << '\\' << char('0' + (byte >> 6)) << char('0' + ((byte >> 3) & 7))
+                      << char('0' + (byte & 7));
+                    if ((i + 1) % 32 == 0 || i + 1 == string_data.size()) f << '"';
                 }
+                f << ";\n";
             }
-            f << "};\n";
             f << "inline purehermes::Metadata metadata() {\n";
             f << "  purehermes::Metadata m{};\n";
             f << "  m.version = " << b.version() << ";\n";

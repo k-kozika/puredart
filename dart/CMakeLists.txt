@@ -108,6 +108,25 @@ if(PUREDART_BUILD_TESTS AND NOT ANDROID)
     target_link_libraries(puredart_stale_metadata PRIVATE puredart::core)
     add_test(NAME puredart_stale_metadata COMMAND puredart_stale_metadata)
 
+    add_executable(puredart_layout_generator tests/layout_generator.cpp)
+    target_compile_features(puredart_layout_generator PRIVATE cxx_std_20)
+    set(generated_layout_dir "${CMAKE_CURRENT_BINARY_DIR}/generated-layout")
+    set(generated_layout_header "${generated_layout_dir}/puredart_layout.h")
+    add_custom_command(
+        OUTPUT "${generated_layout_header}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${generated_layout_dir}"
+        COMMAND $<TARGET_FILE:puredart_layout_generator> "${generated_layout_header}"
+        DEPENDS puredart_layout_generator tests/layout_generator.cpp
+                tools/blutter/layout_writer.inc)
+    add_custom_target(puredart_generated_layout_header
+        DEPENDS "${generated_layout_header}")
+    add_executable(puredart_generated_layout_tests
+        tests/meta_fixture.cpp tests/layout_consumer.cpp)
+    add_dependencies(puredart_generated_layout_tests puredart_generated_layout_header)
+    target_include_directories(puredart_generated_layout_tests PRIVATE "${generated_layout_dir}")
+    target_link_libraries(puredart_generated_layout_tests PRIVATE puredart::core)
+    add_test(NAME puredart_generated_layout_tests COMMAND puredart_generated_layout_tests)
+
     add_test(NAME puredart_consumer_builds
         COMMAND ${CMAKE_COMMAND}
             "-DREPOSITORY=${CMAKE_CURRENT_SOURCE_DIR}/.."

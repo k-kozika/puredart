@@ -149,6 +149,19 @@ uv run --locked --group blutter python dart/tests/check_metadata_filter.py \
 This compiles and validates the generated C++ and checks class, symbol, and
 constant lookups.
 
+To verify the field and collection layout exporter, run the pinned Blutter on
+the demo APK and compile and execute the generated `puredart_layout.h` against
+the host collection and field APIs:
+
+```sh
+uv run --locked --group blutter python dart/tests/check_layout_export.py \
+  --apk dart/example/app/build/app/outputs/flutter-apk/app-release.apk
+```
+
+The host CTest `puredart_generated_layout_tests` also drives the same writer
+through a minimal fake snapshot, compiles its output, and checks list, map and
+field writes with the emitted canonical tag mask.
+
 ## Hook engine and Dart adapter implementation
 
 The ARM64 patch implementation and calling-convention options live in `native/`.

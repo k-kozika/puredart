@@ -108,7 +108,8 @@ void write_puredart_layout(const std::vector<DartClass*>& app_classes, const std
         << ", " << dart::GrowableObjectArray::data_offset() << "},\n    {"
         << dart::kMapCid << ", " << dart::kConstMapCid << ", " << dart::LinkedHashBase::data_offset()
         << ", " << dart::LinkedHashBase::used_data_offset() << ", "
-        << dart::LinkedHashBase::deleted_keys_offset() << "}\n};\n";
+        << dart::LinkedHashBase::deleted_keys_offset() << "},\n    "
+        << dart::UntaggedObject::CanonicalBit::mask_in_place() << "\n};\n";
 #endif
     out << "}  // namespace puredart::generated\n";
     out.close();

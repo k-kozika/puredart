@@ -36,6 +36,35 @@ execute_process(COMMAND "${TOOL}" "${FIXTURE}" --emit-metadata "${metadata_heade
 if(NOT status EQUAL 0)
     message(FATAL_ERROR "metadata-only emission failed: ${error}")
 endif()
+file(SHA256 "${metadata_header}" metadata_expected)
+foreach(reserved IN ITEMS metadata digest offsets sizes returns properties functions
+        strings string_data)
+    execute_process(COMMAND "${TOOL}" "${FIXTURE}" --emit-metadata "${metadata_header}"
+        --function-name update --alias updater --string-value +1 --alias ${reserved}
+        RESULT_VARIABLE status OUTPUT_QUIET ERROR_QUIET)
+    file(SHA256 "${metadata_header}" metadata_actual)
+    if(status EQUAL 0 OR NOT metadata_expected STREQUAL metadata_actual)
+        message(FATAL_ERROR "metadata alias ${reserved} must fail without truncating existing metadata")
+    endif()
+endforeach()
+set(unicode_header "${WORK}/unicode_meta.h")
+execute_process(COMMAND "${TOOL}" "${FIXTURE}" --emit-metadata "${unicode_header}"
+    --function-name update --alias updater --string-value "🐘日本" --alias unicode
+    RESULT_VARIABLE status ERROR_VARIABLE error)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "unicode metadata emission failed: ${error}")
+endif()
+execute_process(COMMAND "${CXX}" -std=c++17 "-I${INCLUDE}" "-I${WORK}"
+    "${CMAKE_CURRENT_LIST_DIR}/unicode_consumer.cpp"
+    "${LIBRARY}" -o "${WORK}/unicode_consumer"
+    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE error)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "generated unicode metadata cannot compile: ${out}\n${error}")
+endif()
+execute_process(COMMAND "${WORK}/unicode_consumer" RESULT_VARIABLE status)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "generated unicode metadata does not preserve UTF-8 bytes")
+endif()
 file(READ "${metadata_header}" metadata_text)
 string(FIND "${metadata_text}" "uint8_t bytes" embedded)
 if(NOT embedded EQUAL -1)
