@@ -1,6 +1,9 @@
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <unordered_map>
 
 #include "purehermes/purehermes.h"
 namespace purehermes {
@@ -16,8 +19,159 @@ InstallResult HookPlan::install(HermesModule module) noexcept {
     }
 }
 
+struct PlanProperty {
+    uint32_t offset{};
+    uint32_t next_offset{};
+    uint32_t value_index{};
+    uint32_t string_id{};
+    uint32_t key_index{};
+    int64_t key_operand{};
+    uint8_t flags{};
+};
+struct PlanFunction {
+    uint32_t id{};
+    uint32_t offset{};
+    uint32_t size{};
+    uint32_t registers{};
+    uint8_t kind{};
+    bool generator{};
+    bool branches_to_entry{};
+    std::vector<uint32_t> returns;
+    std::vector<PlanProperty> properties;
+};
+struct PlanData {
+    uint32_t version{};
+    uint32_t length{};
+    std::array<uint8_t, 32> digest{};
+    uint8_t ret_opcode{};
+    bool has_ret{};
+    bool properties_complete{};
+    uint32_t function_count{};
+    std::vector<uint32_t> offsets;
+    std::vector<uint32_t> sizes;
+    std::vector<PlanFunction> functions;
+    std::unordered_map<uint32_t, uint32_t> function_index;
+    std::unordered_map<uint32_t, std::string> strings;
+    std::unordered_map<uint32_t, bool> identifiers;
+
+    const PlanFunction* find_function(uint32_t id) const {
+        const auto it = function_index.find(id);
+        return it == function_index.end() ? nullptr : &functions[it->second];
+    }
+
+    static PlanProperty convert(const MetadataProperty& property) {
+        PlanProperty out;
+        out.offset = property.offset;
+        out.next_offset = property.next_offset;
+        out.value_index = property.value_index;
+        out.string_id = property.string_id;
+        out.key_index = property.key_index;
+        out.key_operand = property.key_operand;
+        out.flags = property.flags;
+        return out;
+    }
+
+    static PlanData from_bundle(Bundle bundle) {
+        PlanData data;
+        data.version = bundle.version();
+        data.length = uint32_t(bundle.bytes().size());
+        data.digest = sha256(bundle.bytes().data(), bundle.bytes().size());
+        data.properties_complete = true;
+        data.function_count = uint32_t(bundle.functions().size());
+        data.offsets.resize(data.function_count);
+        data.sizes.resize(data.function_count);
+        data.functions.reserve(data.function_count);
+        for (const auto& function : bundle.functions()) {
+            PlanFunction f;
+            f.id = function.id;
+            f.offset = function.offset;
+            f.size = function.size;
+            f.registers = function.registers;
+            f.kind = function.kind;
+            f.generator = function.generator;
+            f.branches_to_entry = branches_to_entry(function);
+            f.returns = function.returns;
+            const auto properties = property_layout(function);
+            f.properties.reserve(properties.size());
+            for (const auto& property : properties)
+                f.properties.push_back(convert(property));
+            data.offsets[function.id] = function.offset;
+            data.sizes[function.id] = function.size;
+            for (const auto& ins : function.instructions) {
+                if (!data.has_ret && ins.name == "Ret") {
+                    data.has_ret = true;
+                    data.ret_opcode = ins.opcode;
+                }
+            }
+            data.function_index.emplace(function.id, uint32_t(data.functions.size()));
+            data.functions.push_back(std::move(f));
+        }
+        for (uint32_t i = 0; i < bundle.strings().size(); ++i) {
+            data.strings.emplace(i, bundle.strings()[i]);
+            data.identifiers.emplace(i, bundle.is_identifier(i));
+        }
+        return data;
+    }
+
+    static PlanData from_metadata(const Metadata& metadata) {
+        PlanData data;
+        data.version = metadata.version;
+        data.length = metadata.length;
+        std::copy(std::begin(metadata.digest), std::end(metadata.digest), data.digest.begin());
+        data.ret_opcode = metadata.ret_opcode;
+        data.has_ret = metadata.has_ret != 0;
+        data.properties_complete = metadata.properties_complete != 0;
+        data.function_count = metadata.function_count;
+        if (data.function_count == 0 || !metadata.offsets || !metadata.sizes)
+            throw std::invalid_argument("invalid metadata function table");
+        data.offsets.assign(metadata.offsets, metadata.offsets + metadata.function_count);
+        data.sizes.assign(metadata.sizes, metadata.sizes + metadata.function_count);
+        if (metadata.functions_count && !metadata.functions)
+            throw std::invalid_argument("invalid metadata functions");
+        data.functions.reserve(metadata.functions_count);
+        for (uint32_t i = 0; i < metadata.functions_count; ++i) {
+            const auto& source = metadata.functions[i];
+            if (source.id >= data.function_count ||
+                uint64_t(source.returns_begin) + source.returns_count > metadata.returns_count ||
+                uint64_t(source.properties_begin) + source.properties_count >
+                    metadata.properties_count ||
+                (source.returns_count && !metadata.returns) ||
+                (source.properties_count && !metadata.properties) ||
+                data.function_index.count(source.id))
+                throw std::invalid_argument("invalid metadata function record");
+            PlanFunction f;
+            f.id = source.id;
+            f.offset = source.offset;
+            f.size = source.size;
+            f.registers = source.registers;
+            f.kind = source.kind;
+            f.generator = source.generator != 0;
+            f.branches_to_entry = source.branches_to_entry != 0;
+            f.returns.assign(metadata.returns + source.returns_begin,
+                             metadata.returns + source.returns_begin + source.returns_count);
+            f.properties.reserve(source.properties_count);
+            for (uint32_t j = 0; j < source.properties_count; ++j)
+                f.properties.push_back(convert(metadata.properties[source.properties_begin + j]));
+            data.function_index.emplace(f.id, uint32_t(data.functions.size()));
+            data.functions.push_back(std::move(f));
+        }
+        if (metadata.strings_count && (!metadata.strings || !metadata.string_data))
+            throw std::invalid_argument("invalid metadata strings");
+        for (uint32_t i = 0; i < metadata.strings_count; ++i) {
+            const auto& source = metadata.strings[i];
+            if (uint64_t(source.value_begin) + source.value_length > metadata.string_data_length ||
+                data.strings.count(source.id))
+                throw std::invalid_argument("invalid metadata string record");
+            data.strings.emplace(source.id, std::string(metadata.string_data + source.value_begin,
+                                                        source.value_length));
+            data.identifiers.emplace(source.id, source.identifier != 0);
+        }
+        return data;
+    }
+};
+
 struct HookPlan::Impl {
-    Bundle bundle;
+    PlanData plan;
     struct Hook {
         uint32_t id;
         std::function<void(ReturnContext&)> callback;
@@ -34,19 +188,23 @@ struct HookPlan::Impl {
     size_t probe_return{};
     std::vector<std::pair<uint32_t, std::string>> strings;
     bool sealed = false;
-    explicit Impl(Bundle b) : bundle(std::move(b)) {}
+    explicit Impl(PlanData data) : plan(std::move(data)) {}
 };
-HookPlan::HookPlan(Bundle b) : impl_(std::make_shared<Impl>(std::move(b))) {}
+HookPlan::HookPlan(Bundle b)
+    : impl_(std::make_shared<Impl>(PlanData::from_bundle(std::move(b)))) {}
+HookPlan::HookPlan(const Metadata& metadata)
+    : impl_(std::make_shared<Impl>(PlanData::from_metadata(metadata))) {}
 HookPlan& HookPlan::on_return(FunctionSelector s, std::function<void(ReturnContext&)> fn) {
     return on_return(s, std::move(fn), {});
 }
 HookPlan& HookPlan::on_return(FunctionSelector s, std::function<void(ReturnContext&)> fn,
                               ReturnOptions options) {
     if (impl_->sealed) throw std::logic_error("plan already installed");
-    const auto& f = impl_->bundle.function(s.id);
-    if (f.kind != 0)
+    const auto* f = impl_->plan.find_function(s.id);
+    if (!f) throw std::out_of_range("function ID");
+    if (f->kind != 0)
         throw std::invalid_argument("only ordinary interpreted functions are supported");
-    if (!fn || f.returns.empty()) throw std::invalid_argument("callback or return sites missing");
+    if (!fn || f->returns.empty()) throw std::invalid_argument("callback or return sites missing");
     for (auto& h : impl_->hooks)
         if (h.id == s.id) throw std::invalid_argument("duplicate function hook");
     impl_->hooks.push_back({s.id, std::move(fn), options});
@@ -54,10 +212,12 @@ HookPlan& HookPlan::on_return(FunctionSelector s, std::function<void(ReturnConte
 }
 HookPlan& HookPlan::map_literal(StringSelector s, std::string text) {
     if (impl_->sealed) throw std::logic_error("plan already installed");
-    if (s.id >= impl_->bundle.strings().size()) throw std::out_of_range("string ID");
-    if (impl_->bundle.is_identifier(s.id))
+    const auto value = impl_->plan.strings.find(s.id);
+    if (value == impl_->plan.strings.end()) throw std::out_of_range("string ID");
+    const auto identifier = impl_->plan.identifiers.find(s.id);
+    if (identifier != impl_->plan.identifiers.end() && identifier->second)
         throw std::invalid_argument("identifier mappings require an earlier VM load hook");
-    for (unsigned char c : impl_->bundle.strings()[s.id])
+    for (unsigned char c : value->second)
         if (c >= 128) throw std::invalid_argument("original literal must be ASCII");
     for (unsigned char c : text)
         if (c >= 128) throw std::invalid_argument("replacement must be ASCII");
@@ -68,16 +228,13 @@ HookPlan& HookPlan::map_literal(StringSelector s, std::string text) {
 }
 HookPlan& HookPlan::before(FunctionSelector s, std::function<void(BeforeContext&)> fn) {
     if (impl_->sealed) throw std::logic_error("plan already installed");
-    const auto& function = impl_->bundle.function(s.id);
-    if (!fn || s.id == 0 || function.kind != 0 || function.generator ||
-        function.returns.empty())
+    const auto* function = impl_->plan.find_function(s.id);
+    if (!function) throw std::out_of_range("function ID");
+    if (!fn || s.id == 0 || function->kind != 0 || function->generator ||
+        function->returns.empty())
         throw std::invalid_argument("before hook requires an ordinary function with a Ret");
-    for (const auto& ins : function.instructions) {
-        if (ins.name == "SwitchImm" ||
-            ((!ins.name.empty() && ins.name[0] == 'J') && !ins.operands.empty() &&
-             int64_t(ins.offset) + ins.operands.front() == 0))
-            throw std::invalid_argument("function can branch to its entry");
-    }
+    if (function->branches_to_entry)
+        throw std::invalid_argument("function can branch to its entry");
     for (const auto& hook : impl_->before_hooks)
         if (hook.id == s.id) throw std::invalid_argument("duplicate before hook");
     impl_->before_hooks.push_back({s.id, std::move(fn)});
@@ -86,13 +243,17 @@ HookPlan& HookPlan::before(FunctionSelector s, std::function<void(BeforeContext&
 HookPlan& HookPlan::watch_properties(std::function<void(PropertyContext&)> fn) {
     if (impl_->sealed) throw std::logic_error("plan already installed");
     if (!fn || impl_->property_hook) throw std::invalid_argument("invalid property hook");
+    if (!impl_->plan.properties_complete)
+        throw std::invalid_argument("metadata does not include property layout");
     impl_->property_hook = std::move(fn);
     return *this;
 }
 HookPlan& HookPlan::enable_prepared_values(Bundle probe) {
     if (impl_->sealed) throw std::logic_error("plan already installed");
-    if (impl_->probe || probe.version() != impl_->bundle.version() ||
-        probe.bytes() == impl_->bundle.bytes() || probe.functions().size() != 2)
+    const auto digest = sha256(probe.bytes().data(), probe.bytes().size());
+    if (impl_->probe || probe.version() != impl_->plan.version ||
+        (probe.bytes().size() == impl_->plan.length && digest == impl_->plan.digest) ||
+        probe.functions().size() != 2)
         throw std::invalid_argument("prepared values require a separate, matching HBC probe");
     const auto& function = probe.function("purehermesRootProbe");
     const auto& instructions = function.instructions;
@@ -311,7 +472,7 @@ struct RuntimeAccess {
         void* module;
         void* codeblock;
         uintptr_t start;
-        const Function* function;
+        const PlanFunction* function;
         const HookPlan::Impl::BeforeHook* before;
     };
     struct Slot {
@@ -396,7 +557,7 @@ struct RuntimeAccess {
                      uint32_t id) noexcept {
         try {
             auto& s = slots()[index];
-            if (id >= s.plan->bundle.functions().size() || !bc || !cb) return;
+            if (id >= s.plan->plan.function_count || !bc || !cb) return;
             bool wanted = (id == 0 && !s.plan->strings.empty());
             bool has_return_hook = false;
             for (const auto& hook : s.plan->hooks) has_return_hook |= hook.id == id;
@@ -410,22 +571,23 @@ struct RuntimeAccess {
                 (s.distinct_bodies.empty() || s.distinct_bodies[id]);
             wanted = wanted || execution;
             if (!wanted) return;
-            const auto& f = s.plan->bundle.function(id);
-            const auto& bytes = s.plan->bundle.bytes();
-            uintptr_t base = reinterpret_cast<uintptr_t>(bc) - f.offset;
+            const auto* f = s.plan->plan.find_function(id);
+            if (!f) return;
+            uintptr_t base = reinterpret_cast<uintptr_t>(bc) - f->offset;
             std::lock_guard<std::mutex> lock(mutex());
             const auto binding = s.modules.find(module);
             if (binding == s.modules.end()) {
-                // Compare the entire immutable buffer once per matching RuntimeModule.
-                if (!mapped(base, bytes.size()) ||
-                    memcmp(reinterpret_cast<void*>(base), bytes.data(), bytes.size()))
+                // Verify the immutable running bundle once per RuntimeModule.
+                if (!mapped(base, s.plan->plan.length) ||
+                    sha256(reinterpret_cast<const uint8_t*>(base), s.plan->plan.length) !=
+                        s.plan->plan.digest)
                     return;
                 s.modules.emplace(module, base);
             } else if (binding->second != base) {
                 return;
             }
             if (execution) {
-                ExecutionBinding entry{module, cb, reinterpret_cast<uintptr_t>(bc), &f, before};
+                ExecutionBinding entry{module, cb, reinterpret_cast<uintptr_t>(bc), f, before};
                 if (s.distinct_bodies.empty())
                     s.execution.emplace(reinterpret_cast<uintptr_t>(cb), entry);
                 else
@@ -434,7 +596,7 @@ struct RuntimeAccess {
             }
             for (size_t h = 0; h < s.plan->hooks.size(); ++h)
                 if (s.plan->hooks[h].id == id)
-                    for (auto offset : f.returns)
+                    for (auto offset : f->returns)
                         s.bindings.push_back(
                             {module, cb, reinterpret_cast<uintptr_t>(bc) + offset, h});
         } catch (...) {
@@ -657,42 +819,27 @@ struct RuntimeAccess {
             }
         }
         if (!s.plan->property_hook) return 0;
-        const auto ins = std::lower_bound(f.instructions.begin(), f.instructions.end(), offset,
-            [](const auto& instruction, uint32_t target) { return instruction.offset < target; });
-        if (ins == f.instructions.end() || ins->offset != offset) return 0;
-        const auto& name = ins->name;
-        const bool named_read = name.compare(0, 7, "GetById") == 0 ||
-            name.compare(0, 10, "TryGetById") == 0;
-        const bool named_write = name.compare(0, 7, "PutById") == 0 ||
-            name.compare(0, 10, "TryPutById") == 0;
-        const bool literal_index = name == "GetByIndex";
-        const bool read = named_read || literal_index || name == "GetByVal" ||
-            name == "GetByValWithReceiver";
-        const bool write = named_write || name == "PutByVal" ||
-            name == "PutByValLoose" || name == "PutByValStrict" ||
-            name == "PutByValWithReceiver";
-        if (!read && !write) return 0;
-        const auto next = ins + 1;
-        if (next == f.instructions.end() || next->name == "Catch") return 0;
-        const auto& op = ins->operands;
-        const bool named = named_read || named_write;
-        const auto value_index = size_t(op[read ? 0 : named ? 1 : 2]);
-        if (value_index >= f.registers) return 0;
+        const auto property = std::lower_bound(f.properties.begin(), f.properties.end(), offset,
+            [](const auto& entry, uint32_t target) { return entry.offset < target; });
+        if (property == f.properties.end() || property->offset != offset) return 0;
+        const bool named = (property->flags & kPropertyNamed) != 0;
+        const bool literal_index = (property->flags & kPropertyLiteralIndex) != 0;
+        const bool read = (property->flags & kPropertyRead) != 0;
         PropertyContext context;
-        context.operation_ = read ? PropertyContext::Operation::read : PropertyContext::Operation::write;
+        context.operation_ =
+            read ? PropertyContext::Operation::read : PropertyContext::Operation::write;
         context.function_ = f.id;
         context.offset_ = offset;
         if (named) {
-            context.string_id_ = uint32_t(op.back());
+            context.string_id_ = property->string_id;
         } else if (literal_index) {
-            context.key_ = double(op[2]);
+            context.key_ = double(property->key_operand);
         } else {
-            const auto key_index = size_t(op[read ? 2 : 1]);
-            if (key_index >= f.registers) return 0;
-            context.key_ = primitive_value(locals[key_index]);
+            context.key_ = primitive_value(locals[property->key_index]);
         }
-        auto* value = locals + value_index;
-        PendingProperty operation{&s, runtime, frame, b.start, b.start + next->offset, f.size, b.module,
+        auto* value = locals + property->value_index;
+        PendingProperty operation{&s, runtime, frame, b.start,
+                                  b.start + property->next_offset, f.size, b.module,
                                   b.codeblock, value, std::nullopt, context};
         if (read) {
             pending.push_back(operation);
@@ -700,9 +847,8 @@ struct RuntimeAccess {
             const auto original = *value;
             context.value_ = primitive_value(original);
             // The input register can also be the receiver or key. Preserve those operands.
-            context.replaceable_ = context.value_ && value_index != size_t(op[0]) &&
-                (named || value_index != size_t(op[1])) &&
-                (name != "PutByValWithReceiver" || value_index != size_t(op[3]));
+            context.replaceable_ =
+                context.value_ && (property->flags & kPropertyReplaceable) != 0;
             notify_property(s, context);
             if (context.replacement_) {
                 operation.restore = original;
@@ -820,7 +966,7 @@ std::shared_ptr<const detail::PreparedRoot> HookPlan::prepare_root(
 InstallResult HookPlan::install(HermesModule module, const RuntimeProfile& p) noexcept {
     try {
         if (impl_->sealed) return {InstallState::rejected, "plan already installed"};
-        if (p.hbc_version != impl_->bundle.version() || p.ip_register > 30 ||
+        if (p.hbc_version != impl_->plan.version || p.ip_register > 30 ||
             p.frame_register > 30 || p.build_id.empty() ||
             module_at(module.base).build_id != p.build_id || module.build_id != p.build_id)
             return {InstallState::rejected, "VM build ID, ABI or HBC mismatch"};
@@ -872,21 +1018,10 @@ InstallResult HookPlan::install(HermesModule module, const RuntimeProfile& p) no
             reinterpret_cast<uintptr_t>(&ph_ret_2), reinterpret_cast<uintptr_t>(&ph_ret_3),
             reinterpret_cast<uintptr_t>(&ph_ret_4), reinterpret_cast<uintptr_t>(&ph_ret_5),
             reinterpret_cast<uintptr_t>(&ph_ret_6), reinterpret_cast<uintptr_t>(&ph_ret_7)};
-        uint8_t opcode =
-            impl_->bundle.bytes()
-                [impl_->bundle.function(impl_->hooks.empty() ? 0 : impl_->hooks.front().id).offset];
-        // Locate Ret by semantic name in the decoded bundle, never a fixed number.
-        bool found = false;
-        for (const auto& f : impl_->bundle.functions())
-            for (const auto& ins : f.instructions)
-                if (ins.name == "Ret") {
-                    opcode = ins.opcode;
-                    found = true;
-                    break;
-                }
-        if (!found) {
+        if (!impl_->plan.has_ret) {
             return {InstallState::rejected, "Ret opcode absent"};
         }
+        const uint8_t opcode = impl_->plan.ret_opcode;
         auto* slot =
             reinterpret_cast<uintptr_t*>(module.base + p.dispatch_table_rva + size_t(opcode) * 8);
         int protection = 0;
@@ -905,26 +1040,28 @@ InstallResult HookPlan::install(HermesModule module, const RuntimeProfile& p) no
         prepared.profile = p;
         prepared.base = module.base;
         if (extended && (binding_only || p.pointer_key_offset)) {
-            const auto& functions = impl_->bundle.functions();
+            const auto& plan = impl_->plan;
             auto& distinct = prepared.distinct_bodies;
-            distinct.assign(functions.size(), true);
-            std::vector<const Function*> sorted;
-            sorted.reserve(functions.size());
-            for (const auto& function : functions) sorted.push_back(&function);
-            std::sort(sorted.begin(), sorted.end(), [](const auto* a, const auto* b) {
-                return a->offset < b->offset;
+            distinct.assign(plan.function_count, true);
+            std::vector<uint32_t> sorted(plan.function_count);
+            for (uint32_t id = 0; id < plan.function_count; ++id) sorted[id] = id;
+            std::sort(sorted.begin(), sorted.end(), [&](uint32_t a, uint32_t b) {
+                return plan.offsets[a] < plan.offsets[b];
             });
-            const Function* furthest = nullptr;
+            uint32_t furthest = 0;
             size_t end = 0;
-            for (const auto* function : sorted) {
-                if (function->offset < end) {
-                    distinct[function->id] = false;
-                    distinct[furthest->id] = false;
+            bool has_furthest = false;
+            for (uint32_t id : sorted) {
+                const uint32_t offset = plan.offsets[id];
+                if (offset < end) {
+                    distinct[id] = false;
+                    distinct[furthest] = false;
                 }
-                const size_t last = size_t(function->offset) + function->size;
-                if (last > end) {
+                const size_t last = size_t(offset) + plan.sizes[id];
+                if (!has_furthest || last > end) {
                     end = last;
-                    furthest = function;
+                    furthest = id;
+                    has_furthest = true;
                 }
             }
             for (const auto& hook : impl_->before_hooks)

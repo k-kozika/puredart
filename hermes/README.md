@@ -44,6 +44,43 @@ lists function IDs, body offsets, all normal return positions, strings, and
 string references in instructions and object/array literals. Duplicate function
 names are rejected by `Bundle::function(name)`; use the explicit ID in that case.
 
+### Metadata-only headers (no embedded HBC)
+
+The default `--emit` header embeds a copy of the unchanged HBC for `Bundle`.
+For large stock React Native bundles that copy is unnecessary in the payload.
+Use `--emit-metadata` to emit compact hook metadata without HBC bytes:
+
+```sh
+build/hermes/purehermes-meta index.android.bundle \
+  --emit-metadata moshi_meta.h \
+  --string-value isPremium --alias is_premium \
+  --function 0 --alias global_scope
+```
+
+```cpp
+#include "moshi_meta.h"
+purehermes::HookPlan plan(purehermes_generated::metadata());
+plan.on_return(purehermes_generated::global_scope, [](purehermes::ReturnContext& c) {
+    c.set_result(true);
+}, purehermes::ReturnOptions{false, true});
+```
+
+The metadata header records the HBC version, byte length, SHA-256 digest,
+`Ret` opcode, per-function offsets/sizes for the whole bundle, and only the
+selected function records (returns, kind, branch-to-entry flag, property layout)
+and string values. Function 0 is included automatically so `map_literal` can
+verify the bundle. When a `RuntimeModule` first binds, the runtime verifies the
+running HBC bytes with the recorded length and SHA-256 digest instead of
+comparing against an owned copy; no HBC copy is kept in the payload or
+`HookPlan`.
+
+Property hooks require `--properties`, which precomputes and includes the
+property-hook layout for every function that has hookable property instructions
+(`properties_complete = 1`). Without `--properties`, `watch_properties()` is
+rejected. Metadata mode supports `on_return`, `before`, `map_literal`, and
+`watch_properties` (with `--properties`) just like the `Bundle` constructor;
+`enable_prepared_values()` still takes the separate small probe `Bundle`.
+
 ```cpp
 #include <purehermes/purehermes.h>
 #include "counter_meta.h"
@@ -275,6 +312,36 @@ The stripped-ELF fixture tests use the NDK LLVM tools on `PATH`.
 ```sh
 uv run --locked python hermes/tests/test_scan_profile.py
 ```
+
+## Load-triggered installation with dlopen hooks
+
+`purehermes::bootstrap(ModuleLoadCallback)` installs a native watcher for
+`libhermesvm.so` / `libhermes.so` so a payload loaded early in the app process
+can install its `HookPlan` synchronously when the Hermes library is mapped,
+before the app can hand the bundle to the VM:
+
+```cpp
+#include <purehermes/purehermes.h>
+
+static void on_hermes(uintptr_t base) {
+    purehermes::HookPlan plan(purehermes_generated::metadata());
+    // configure callbacks and selectors...
+    plan.install(purehermes::module_at(base), generated_profile());
+}
+
+extern "C" bool configure() {
+    return purehermes::bootstrap(on_hermes);
+}
+```
+
+On Android ARM64 the watcher locates `libdl.so`, patches its GOT entries for
+`__loader_dlopen` and `__loader_android_dlopen_ext`, and checks
+`dl_iterate_phdr` after each successful call. The callback runs once on the
+loading thread inside the `dlopen` call that mapped the library. If Hermes is
+already mapped when `bootstrap()` is called, the callback runs immediately.
+Only one watcher can be active per process; construction or host builds without
+runtime hooks return `false`. The `libdl.so` GOT layout is Android bionic
+specific and should be rechecked on new platform versions.
 
 ## Native before, skip and property hooks on a stock VM
 

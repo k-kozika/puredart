@@ -29,3 +29,38 @@ execute_process(COMMAND "${CXX}" -std=c++17 "-I${INCLUDE}" "-I${WORK}"
 if(NOT status EQUAL 0)
     message(FATAL_ERROR "generated metadata cannot compile: ${out}\n${error}")
 endif()
+set(metadata_header "${WORK}/meta_only.h")
+execute_process(COMMAND "${TOOL}" "${FIXTURE}" --emit-metadata "${metadata_header}"
+    --function-name update --alias updater --string-value +1 --alias title
+    RESULT_VARIABLE status ERROR_VARIABLE error)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "metadata-only emission failed: ${error}")
+endif()
+file(READ "${metadata_header}" metadata_text)
+string(FIND "${metadata_text}" "uint8_t bytes" embedded)
+if(NOT embedded EQUAL -1)
+    message(FATAL_ERROR "metadata-only header must not embed the HBC bytes")
+endif()
+execute_process(COMMAND "${CXX}" -std=c++17 "-I${INCLUDE}" "-I${WORK}"
+    "${CMAKE_CURRENT_LIST_DIR}/metadata_consumer.cpp"
+    "${LIBRARY}" -o "${WORK}/metadata_consumer"
+    RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE error)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "generated metadata-only header cannot compile: ${out}\n${error}")
+endif()
+execute_process(COMMAND "${WORK}/metadata_consumer" RESULT_VARIABLE status)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "metadata-only consumer failed")
+endif()
+set(property_header "${WORK}/meta_properties.h")
+execute_process(COMMAND "${TOOL}" "${FIXTURE}" --emit-metadata "${property_header}"
+    --properties --function-name update --alias updater
+    RESULT_VARIABLE status ERROR_VARIABLE error)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "metadata property emission failed: ${error}")
+endif()
+file(READ "${property_header}" property_text)
+string(FIND "${property_text}" "m.properties_complete = 1" complete)
+if(complete EQUAL -1)
+    message(FATAL_ERROR "property metadata header must mark the layout complete")
+endif()

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "purehermes/bytecode.h"
+#include "purehermes/metadata.h"
 
 namespace purehermes {
 struct FunctionSelector {
@@ -179,11 +180,22 @@ struct HermesModule {
 };
 HermesModule module_at(uintptr_t base);
 std::vector<RuntimeProfile> supported_profiles();
+
+// Watches dlopen/android_dlopen_ext for libhermesvm.so or libhermes.so and
+// invokes callback once with the loaded ELF base. The callback runs
+// synchronously on the loading thread after the library is mapped and before
+// the caller can run bundle code. Returns false if another watcher is active
+// or on unsupported platforms.
+using ModuleLoadCallback = void (*)(uintptr_t base);
+bool bootstrap(ModuleLoadCallback callback) noexcept;
 class HookPlan {
    public:
     // Configure before bundle execution. Copies are owned until process exit
     // after successful installation; destroying HookPlan never live-unhooks.
     explicit HookPlan(Bundle bundle);
+    // Metadata-backed plan. The generated metadata does not carry the HBC;
+    // the running bundle is verified against its length and SHA-256 digest.
+    explicit HookPlan(const Metadata& metadata);
     HookPlan& on_return(FunctionSelector, std::function<void(ReturnContext&)>);
     HookPlan& on_return(FunctionSelector, std::function<void(ReturnContext&)>, ReturnOptions);
     HookPlan& before(FunctionSelector, std::function<void(BeforeContext&)>);

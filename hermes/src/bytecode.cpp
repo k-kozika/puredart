@@ -1,5 +1,7 @@
 #include "purehermes/bytecode.h"
+#include "purehermes/metadata.h"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -315,4 +317,70 @@ const Function& Bundle::function(const std::string& name) const {
     return *found;
 }
 std::vector<uint32_t> supported_versions() { return {96, 97, 98, 99}; }
+
+std::vector<MetadataProperty> property_layout(const Function& function) {
+    std::vector<MetadataProperty> out;
+    const auto& instructions = function.instructions;
+    for (size_t i = 0; i < instructions.size(); ++i) {
+        const auto& ins = instructions[i];
+        const auto& name = ins.name;
+        const bool named_read =
+            name.compare(0, 7, "GetById") == 0 || name.compare(0, 10, "TryGetById") == 0;
+        const bool named_write =
+            name.compare(0, 7, "PutById") == 0 || name.compare(0, 10, "TryPutById") == 0;
+        const bool literal_index = name == "GetByIndex";
+        const bool read = named_read || literal_index || name == "GetByVal" ||
+                          name == "GetByValWithReceiver";
+        const bool write = named_write || name == "PutByVal" || name == "PutByValLoose" ||
+                           name == "PutByValStrict" || name == "PutByValWithReceiver";
+        if (!read && !write) continue;
+        if (i + 1 >= instructions.size() || instructions[i + 1].name == "Catch") continue;
+        const auto& op = ins.operands;
+        const bool named = named_read || named_write;
+        const size_t value_pos = read ? 0 : named ? 1 : 2;
+        if (op.size() <= value_pos) continue;
+        const uint64_t value_index = uint64_t(op[value_pos]);
+        if (value_index >= function.registers) continue;
+        MetadataProperty property{};
+        property.offset = ins.offset;
+        property.next_offset = instructions[i + 1].offset;
+        property.value_index = uint32_t(value_index);
+        property.string_id = UINT32_MAX;
+        property.key_index = UINT32_MAX;
+        property.key_operand = 0;
+        property.flags = uint8_t((read ? kPropertyRead : 0) | (named ? kPropertyNamed : 0) |
+                                 (literal_index ? kPropertyLiteralIndex : 0) |
+                                 (name == "PutByValWithReceiver" ? kPropertyPutWithReceiver : 0));
+        if (named) {
+            if (op.empty() || uint64_t(op.back()) > UINT32_MAX) continue;
+            property.string_id = uint32_t(op.back());
+        } else if (literal_index) {
+            if (op.size() < 3) continue;
+            property.key_operand = op[2];
+        } else {
+            const size_t key_pos = read ? 2 : 1;
+            if (op.size() <= key_pos || uint64_t(op[key_pos]) >= function.registers) continue;
+            property.key_index = uint32_t(op[key_pos]);
+        }
+        if (write) {
+            bool replaceable = value_index != uint64_t(op[0]);
+            if (replaceable && !named)
+                replaceable = op.size() >= 2 && value_index != uint64_t(op[1]);
+            if (replaceable && name == "PutByValWithReceiver")
+                replaceable = op.size() >= 4 && value_index != uint64_t(op[3]);
+            if (replaceable) property.flags |= kPropertyReplaceable;
+        }
+        out.push_back(property);
+    }
+    return out;
+}
+
+bool branches_to_entry(const Function& function) {
+    for (const auto& ins : function.instructions)
+        if (ins.name == "SwitchImm" ||
+            ((!ins.name.empty() && ins.name[0] == 'J') && !ins.operands.empty() &&
+             int64_t(ins.offset) + ins.operands.front() == 0))
+            return true;
+    return false;
+}
 }  // namespace purehermes

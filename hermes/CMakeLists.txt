@@ -6,7 +6,7 @@ project(purehermes VERSION 0.1.0 LANGUAGES CXX)
 option(PUREHERMES_BUILD_TESTS "Build purehermes host tests" ${PROJECT_IS_TOP_LEVEL})
 option(PUREHERMES_ENABLE_RUNTIME_HOOKS "Build Android ARM64 VM hooks" ON)
 option(PUREHERMES_BUILD_TOOLS "Build the metadata inspection tool" ${PROJECT_IS_TOP_LEVEL})
-add_library(purehermes_core STATIC src/bytecode.cpp src/runtime.cpp)
+add_library(purehermes_core STATIC src/bytecode.cpp src/bootstrap.cpp src/runtime.cpp src/sha256.cpp)
 add_library(purehermes::core ALIAS purehermes_core)
 target_compile_features(purehermes_core PUBLIC cxx_std_17)
 target_include_directories(purehermes_core PUBLIC include PRIVATE src)
@@ -53,6 +53,7 @@ if(PUREHERMES_BUILD_TESTS AND NOT ANDROID)
             -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/v99.hbc
             -DINCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/include
             -DCXX=${CMAKE_CXX_COMPILER}
+            -DLIBRARY=$<TARGET_FILE:purehermes_core>
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/metadata-cli-tests
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_meta_cli.cmake)
     endif()
