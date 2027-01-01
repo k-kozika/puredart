@@ -92,7 +92,23 @@ void word(char* buffer, size_t offset, uint32_t value) {
     std::memcpy(buffer + offset, &value, 4);
 }
 void flush(uintptr_t start, size_t length) {
-    __builtin___clear_cache(reinterpret_cast<char*>(start), reinterpret_cast<char*>(start + length));
+    const auto end = start + length;
+    __builtin___clear_cache(reinterpret_cast<char*>(start), reinterpret_cast<char*>(end));
+#if defined(__aarch64__)
+    uintptr_t ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    // The compiler skips IC IVAU when CTR_EL0.DIC is set. Some ARM64 QEMU
+    // guests report DIC and still need explicit invalidation for translated
+    // code that executed before we patched it.
+    constexpr uintptr_t dic = uintptr_t{1} << 29;
+    if (ctr & dic) {
+        const uintptr_t line_size = uintptr_t{4} << (ctr & 15);
+        for (auto line = start & ~(line_size - 1); line < end; line += line_size) {
+            __asm__ volatile("ic ivau, %0" :: "r"(line) : "memory");
+        }
+        __asm__ volatile("dsb ish\n\tisb" ::: "memory");
+    }
+#endif
 }
 
 bool relocatable_entry(uint32_t instruction, uint8_t stack_register) {
@@ -159,6 +175,8 @@ bool redirect_all(const std::vector<Redirect>& redirects, std::vector<Handle>* h
                 !code_range(redirect.replacement, 4, &replacement_protection)) return false;
             uintptr_t site = redirect.entry;
             uint32_t first = *reinterpret_cast<const uint32_t*>(site);
+            if (redirect.expected_instruction && first != redirect.expected_instruction)
+                return false;
             if (first == kBtiC || first == 0xd503249f || first == 0xd50324df) {
                 site += 4;
                 if (!code_range(site, 4, &protection)) return false;
@@ -241,7 +259,7 @@ bool redirect_all(const std::vector<Redirect>& redirects, std::vector<Handle>* h
         }
         for (const Patch& patch : prepared) {
             __atomic_store_n(reinterpret_cast<uint32_t*>(patch.site), patch.branch, __ATOMIC_RELEASE);
-            flush(patch.site, 4);
+            flush(patch.entry, patch.site - patch.entry + 4);
         }
         restore_permissions(pages, size);
         if (handles) handles->swap(ids);
@@ -262,7 +280,7 @@ bool remove(Handle handle) noexcept {
         const std::vector<Page> pages{{patch.site & ~(size - 1), patch.protection}};
         if (!make_writable(pages, size)) return false;
         __atomic_store_n(reinterpret_cast<uint32_t*>(patch.site), patch.saved, __ATOMIC_RELEASE);
-        flush(patch.site, 4);
+        flush(patch.entry, patch.site - patch.entry + 4);
         restore_permissions(pages, size);
         patches.erase(found); // Last handle releases the shared veneer page.
         return true;

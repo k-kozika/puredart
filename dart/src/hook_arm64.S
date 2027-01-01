@@ -58,22 +58,9 @@ puredart_hook_proxy_\number:
     .size puredart_hook_proxy_\number, .-puredart_hook_proxy_\number
     .endm
 
-    PUREDART_PROXY 0
-    PUREDART_PROXY 1
-    PUREDART_PROXY 2
-    PUREDART_PROXY 3
-    PUREDART_PROXY 4
-    PUREDART_PROXY 5
-    PUREDART_PROXY 6
-    PUREDART_PROXY 7
-    PUREDART_PROXY 8
-    PUREDART_PROXY 9
-    PUREDART_PROXY 10
-    PUREDART_PROXY 11
-    PUREDART_PROXY 12
-    PUREDART_PROXY 13
-    PUREDART_PROXY 14
-    PUREDART_PROXY 15
+#define PUREDART_HOOK_SLOT(number) PUREDART_PROXY number
+#include "hook_slots.inc"
+#undef PUREDART_HOOK_SLOT
 
     .hidden puredart_hook_common
     .type puredart_hook_common, %function

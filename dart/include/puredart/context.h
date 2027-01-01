@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 
 namespace puredart {
 
@@ -62,5 +63,38 @@ static_assert(offsetof(HookContext, sp) == 31 * sizeof(uint64_t));
 static_assert(offsetof(HookContext, return_overridden) == 32 * sizeof(uint64_t));
 static_assert(offsetof(HookContext, q) == 272);
 static_assert(sizeof(HookContext) == 400);
+
+// Register results captured at a verified Dart RET after its epilogue.
+// Tagged results and their heap base are borrowed for this callback.
+class PostHookContext {
+public:
+    uintptr_t result() const noexcept { return result_; }
+    uintptr_t heap_register() const noexcept { return heap_; }
+
+    template <typename T>
+    T fp_result() const noexcept {
+        static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>);
+        T value;
+        std::memcpy(&value, fp_, sizeof(value));
+        return value;
+    }
+
+    void set_result(uintptr_t value) noexcept { result_ = value; }
+    void set_fp_result(float value) noexcept { set_fp(value); }
+    void set_fp_result(double value) noexcept { set_fp(value); }
+
+private:
+    friend struct PostHookAccess;
+
+    template <typename T>
+    void set_fp(T value) noexcept {
+        std::memset(fp_, 0, sizeof(fp_));
+        std::memcpy(fp_, &value, sizeof(value));
+    }
+
+    uintptr_t result_{};
+    uintptr_t heap_{};
+    unsigned char fp_[16]{};
+};
 
 }  // namespace puredart

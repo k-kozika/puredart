@@ -6,7 +6,7 @@ project(purehermes VERSION 0.1.0 LANGUAGES CXX)
 option(PUREHERMES_BUILD_TESTS "Build purehermes host tests" ${PROJECT_IS_TOP_LEVEL})
 option(PUREHERMES_ENABLE_RUNTIME_HOOKS "Build Android ARM64 VM hooks" ON)
 option(PUREHERMES_BUILD_TOOLS "Build the metadata inspection tool" ${PROJECT_IS_TOP_LEVEL})
-add_library(purehermes_core STATIC src/bytecode.cpp src/runtime.cpp)
+add_library(purehermes_core STATIC src/bytecode.cpp src/bootstrap.cpp src/runtime.cpp src/sha256.cpp)
 add_library(purehermes::core ALIAS purehermes_core)
 target_compile_features(purehermes_core PUBLIC cxx_std_17)
 target_include_directories(purehermes_core PUBLIC include PRIVATE src)
@@ -27,6 +27,22 @@ if(PUREHERMES_BUILD_TOOLS)
 endif()
 if(PUREHERMES_BUILD_TESTS AND NOT ANDROID)
     enable_testing()
+    find_program(PUREHERMES_NODE node)
+    if(PUREHERMES_NODE)
+        add_test(NAME purehermes_proxy_hooks COMMAND ${PUREHERMES_NODE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_proxy_test.cjs)
+    endif()
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME purehermes_profiles COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_profiles.py)
+        execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import elftools"
+            RESULT_VARIABLE PUREHERMES_ELFTOOLS_RESULT ERROR_QUIET)
+        if(PUREHERMES_ELFTOOLS_RESULT EQUAL 0)
+            add_test(NAME purehermes_scan_profile COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_scan_profile.py)
+        endif()
+    endif()
     add_executable(purehermes_tests tests/tests.cpp)
     target_link_libraries(purehermes_tests PRIVATE purehermes::core)
     target_compile_definitions(purehermes_tests PRIVATE FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
@@ -37,6 +53,7 @@ if(PUREHERMES_BUILD_TESTS AND NOT ANDROID)
             -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/v99.hbc
             -DINCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/include
             -DCXX=${CMAKE_CXX_COMPILER}
+            -DLIBRARY=$<TARGET_FILE:purehermes_core>
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/metadata-cli-tests
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_meta_cli.cmake)
     endif()

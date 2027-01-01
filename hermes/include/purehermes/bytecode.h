@@ -16,6 +16,7 @@ struct Function {
     uint32_t id{}, offset{}, size{}, parameters{}, registers{};
     std::string name;
     uint8_t kind{};  // 0=ordinary; generator/async returns require different semantics.
+    bool generator{};  // Generator factory or the body it creates.
     std::vector<Instruction> instructions;
     std::vector<uint32_t> returns;
 };

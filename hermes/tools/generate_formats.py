@@ -125,6 +125,21 @@ def generate(source_root, output):
             "repository": pin["repository"],
             "commit": pin["commit"],
             "ret_opcode": next(i for i, (n, _) in enumerate(opcodes) if n == "Ret"),
+            "opcode_count": len(opcodes),
+            "parent_environment_opcode": next(
+                (i for i, (n, _) in enumerate(opcodes) if n == "GetParentEnvironment"),
+                None,
+            ),
+            "get_environment_opcode": next(
+                i for i, (n, _) in enumerate(opcodes) if n == "GetEnvironment"
+            ),
+            "call_opcode": next(i for i, (n, _) in enumerate(opcodes) if n == "Call"),
+            "load_param_opcode": next(
+                i for i, (n, _) in enumerate(opcodes) if n == "LoadParam"
+            ),
+            "get_new_target_opcode": next(
+                i for i, (n, _) in enumerate(opcodes) if n == "GetNewTarget"
+            ),
         }
     lines.append("inline Format format(uint32_t v) { switch(v) {")
     for v in pins:

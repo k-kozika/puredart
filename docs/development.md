@@ -50,6 +50,25 @@ available; the root project defaults it to on.
 Python entry points use the root `pyproject.toml` and `uv.lock`. Workflow groups
 and additional host dependencies are described in the [tools guide](../tools/README.md).
 
+### Metadata compatibility tests
+
+The Dart host suite links a fixture with an older ABI tag. Even before
+installation, metadata lookups return their usual missing-value result and
+VM readers reject layout-dependent values on a version mismatch. Immediate
+Smi arithmetic still works. The raw bundle accessor exposes the generated data
+unchanged. Call `meta::validate` before consuming raw tables. The ABI remains v5.
+
+When Python 3 is available, Hermes CTest runs
+`python3 hermes/tests/test_profiles.py` from the repository's test sources.
+Both profile extraction and embedding check required fields, scalar types,
+integer ranges, lowercase hexadecimal Build IDs and ARM64 address alignment
+before writing output. Embedding also rejects duplicate JSON keys and repeated
+Build IDs. A validation failure leaves previous output on disk. Check the
+command's exit status before using any existing files.
+
+These checks cover the serialized representation only. They cannot establish
+that an address, offset or calling convention matches a VM build.
+
 ## Combined CMake builds
 
 The repository root adds all three libraries. To use native hooks and the Dart
@@ -80,11 +99,18 @@ cmake -S dart -B build-device \
 cmake --build build-device
 adb push build-device/puredart_arm64_runtime_tests /data/local/tmp/
 adb shell /data/local/tmp/puredart_arm64_runtime_tests
+adb push build-device/puredart_arm64_field_tests /data/local/tmp/
+adb shell /data/local/tmp/puredart_arm64_field_tests
+adb push build-device/puredart_arm64_collection_tests /data/local/tmp/
+adb shell /data/local/tmp/puredart_arm64_collection_tests
 ```
 
-These tests execute synthetic Dart-convention functions to check argument
-changes, integer/FP returns, register/SP restoration, capacity, duplicate
-rejection, and removal/reinstallation. Run on both 4 KiB and 16 KiB page-size
+The runtime tests execute synthetic Dart-convention functions and check
+argument changes, integer/FP returns, register/SP restoration, capacity,
+duplicate rejection, and removal/reinstallation. The field tests use
+synthetic objects to verify tagged and unboxed reads and inheritance. The
+collection tests cover fixed and growable arrays, compact maps, deleted
+entries and invalid layouts. Run on both 4 KiB and 16 KiB page-size
 configurations when devices are available.
 
 For Hermes, follow [Reproduce the Android suite](../hermes/README.md#reproduce-the-android-suite).
@@ -122,6 +148,19 @@ uv run --locked --group blutter python dart/tests/check_metadata_filter.py \
 
 This compiles and validates the generated C++ and checks class, symbol, and
 constant lookups.
+
+To verify the field and collection layout exporter, run the pinned Blutter on
+the demo APK and compile and execute the generated `puredart_layout.h` against
+the host collection and field APIs:
+
+```sh
+uv run --locked --group blutter python dart/tests/check_layout_export.py \
+  --apk dart/example/app/build/app/outputs/flutter-apk/app-release.apk
+```
+
+The host CTest `puredart_generated_layout_tests` also drives the same writer
+through a minimal fake snapshot, compiles its output, and checks list, map and
+field writes with the emitted canonical tag mask.
 
 ## Hook engine and Dart adapter implementation
 

@@ -15,6 +15,7 @@
 namespace puredart {
 
 using HookCallback = std::function<void(HookContext&)>;
+using PostHookCallback = std::function<void(PostHookContext&)>;
 
 // Installs a pre-call hook. If the callback calls set_return() or
 // set_fp_return(), the Dart function is skipped. Otherwise its original
@@ -22,6 +23,11 @@ using HookCallback = std::function<void(HookContext&)>;
 // The optional original pointer is for the Dart shim continuation only: it
 // consumes the veneer IP frame. Do not invoke it directly from C++.
 bool hook(uintptr_t address, HookCallback callback, void** original = nullptr) noexcept;
+
+// Installs a post hook at an exact plain RET x30 in Dart AOT code. Select the
+// epilogue from the target's disassembly. Register each normal return site
+// that should run the callback. It must not enter Dart or trigger Dart GC.
+bool hook_return(uintptr_t return_site, PostHookCallback callback) noexcept;
 
 // Removes a previously installed hook and releases its slot. The target must
 // not be executing (including the proxy/trampoline) while its slot is reclaimed;

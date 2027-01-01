@@ -1,0 +1,236 @@
+[
+  {
+    "name": "hermes-android-250829098-release",
+    "functions": {
+      "factory": {
+        "prefix": [
+          "a9ba7bfd",
+          "f9000bfb",
+          "a90267fa"
+        ],
+        "words": 63,
+        "sha256": "a99981b45defbd4228e32aad9b809630480791668e4e97403d120538d6cad4eb"
+      },
+      "map_string": {
+        "prefix": [
+          "f9403809",
+          "aa0203e8",
+          "aa0303e4"
+        ],
+        "words": 35,
+        "sha256": "27fc9d106fb2abb0d483bf8507ded45dade88206464bff8a9b437b9d4dab8ca0"
+      },
+      "destructor": {
+        "prefix": [
+          "d10143ff",
+          "a9017bfd",
+          "a9025ff8"
+        ],
+        "words": 88,
+        "sha256": "b653cbfac76dda4266c9a3e0d29cc8422fa40baaf7f49652a5edfd1239694f2c"
+      },
+      "lazy_string": {
+        "prefix": [
+          "a9bb7bfd",
+          "f9000bf9",
+          "a9025ff8"
+        ],
+        "words": 78,
+        "sha256": "eb41a6cfedcf00f86f6d07033b9a67ca12a0b1db5f6f3744bdb294a0806b22e1"
+      },
+      "symbol_handle": {
+        "prefix": [
+          "a9be7bfd",
+          "f9000bf3",
+          "910003fd"
+        ],
+        "words": 29,
+        "sha256": "03a01d64c6375c643a29604586a3bac9e352a46fff7a8a04cee0f14965546de0"
+      },
+      "map_ascii": {
+        "prefix": [
+          "a9bc7bfd",
+          "f9000bf7",
+          "a90257f6"
+        ],
+        "words": 42,
+        "sha256": "0d579530f50f366c7d32e62d4a1317526eb136296d26b6a90322ed587fca17da"
+      }
+    }
+  },
+  {
+    "name": "hermes-android-260318099-release",
+    "functions": {
+      "factory": {
+        "prefix": [
+          "a9ba7bfd",
+          "f9000bfb",
+          "a90267fa"
+        ],
+        "words": 63,
+        "sha256": "d595347aee160c7655e32eabf357b5c5505e4912060fffe4290c3c6ad74f9e30"
+      },
+      "map_string": {
+        "prefix": [
+          "f9403809",
+          "aa0203e8",
+          "aa0303e4"
+        ],
+        "words": 35,
+        "sha256": "27fc9d106fb2abb0d483bf8507ded45dade88206464bff8a9b437b9d4dab8ca0"
+      },
+      "destructor": {
+        "prefix": [
+          "d10143ff",
+          "a9017bfd",
+          "a9025ff8"
+        ],
+        "words": 88,
+        "sha256": "b887833012d512cfd74aaf8306f75d1f75767dff83695796cc162ad8f0edb351"
+      },
+      "lazy_string": {
+        "prefix": [
+          "a9bb7bfd",
+          "f9000bf9",
+          "a9025ff8"
+        ],
+        "words": 78,
+        "sha256": "8478a3b8389eafbb954bce1d017b4e1577bf2f48ded128acd492fbb28c7ca328"
+      },
+      "symbol_handle": {
+        "prefix": [
+          "a9be7bfd",
+          "f9000bf3",
+          "910003fd"
+        ],
+        "words": 29,
+        "sha256": "b921877975930c16bc1c02a0682ad690ae948d8a82412f79cf95204e55aa6758"
+      },
+      "map_ascii": {
+        "prefix": [
+          "a9bc7bfd",
+          "f9000bf7",
+          "a90257f6"
+        ],
+        "words": 42,
+        "sha256": "3714fa50ca39216f7a572bd4544975c57d74eba696a5667159eb04ca6b0d1780"
+      }
+    }
+  },
+  {
+    "name": "hermes-96-2afc7b09",
+    "functions": {
+      "factory": {
+        "prefix": [
+          "a9bb7bfd",
+          "f9000bf9",
+          "a9025ff8"
+        ],
+        "words": 57,
+        "sha256": "e28aa2ba7ac7c937d5eb0c3ad8f069e3cfe2f067f380b84af627765f6d7a9571"
+      },
+      "map_string": {
+        "prefix": [
+          "a9bc7bfd",
+          "f9000bf7",
+          "a90257f6"
+        ],
+        "words": 89,
+        "sha256": "4c998b12690311f25d3471cf8973ce0a66d879780ba870089e08f6ba8107b2c0"
+      },
+      "destructor": {
+        "prefix": [
+          "a9bc7bfd",
+          "f9000bf7",
+          "a90257f6"
+        ],
+        "words": 86,
+        "sha256": "6f38aedf4b9b6555e1fc8ddba9a76d8a47520a8b38b4716589ac7aa8833731c0"
+      },
+      "lazy_string": {
+        "prefix": [
+          "a9bb7bfd",
+          "f9000bf9",
+          "a9025ff8"
+        ],
+        "words": 105,
+        "sha256": "5a3f54667f6dc3c2f1f7984d4e0c24ae906266377405fc5406aa5309742f1c12"
+      },
+      "symbol_handle": {
+        "prefix": [
+          "a9be7bfd",
+          "f9000bf3",
+          "910003fd"
+        ],
+        "words": 29,
+        "sha256": "e086ed17a27d0602004c69658035cc3a6275dea0bfaa40b249d2870c052c0079"
+      }
+    }
+  },
+  {
+    "name": "react-native-0.76-release-bindings",
+    "binding_only": 96,
+    "functions": {
+      "factory": {
+        "prefix": ["a9bb7bfd", "a90167fa", "a9025ff8"],
+        "words": 58,
+        "sha256": "9b40df6dbde6dca094a4e271fa5788293854cc2af691b03a6cb0fa7255a8a8fb"
+      },
+      "destructor": {
+        "prefix": ["a9bc7bfd", "a9015ff8", "a90257f6"],
+        "words": 76,
+        "sha256": "0060c9d006a392cee352f008ecde13434b1de085ce9177a698779c9e648f5ff2"
+      }
+    }
+  },
+  {
+    "name": "hermes-97-16b5ada8",
+    "functions": {
+      "factory": {
+        "prefix": [
+          "a9bc7bfd",
+          "a9015ff8",
+          "a90257f6"
+        ],
+        "words": 54,
+        "sha256": "64d5d32326d1ba5ced1806e1a528b91a9f99e5da27c0423d9e685aa39015ee03"
+      },
+      "map_string": {
+        "prefix": [
+          "a9bc7bfd",
+          "f9000bf7",
+          "a90257f6"
+        ],
+        "words": 89,
+        "sha256": "317383b1d60528467a84aab4fc8efa723e25f1fcf3cbc51837872c954651c0c3"
+      },
+      "destructor": {
+        "prefix": [
+          "a9bc7bfd",
+          "f9000bf7",
+          "a90257f6"
+        ],
+        "words": 88,
+        "sha256": "cac4dfd6cd95ea7347b64e4a2d8cdaac5edd295181be8bc5ac22324c02c1bd14"
+      },
+      "lazy_string": {
+        "prefix": [
+          "a9bb7bfd",
+          "f9000bf9",
+          "a9025ff8"
+        ],
+        "words": 105,
+        "sha256": "2ac1ee8d57a66ddbe04231c5db82d136e021ce058e7a6d85447ef0ccd516c021"
+      },
+      "symbol_handle": {
+        "prefix": [
+          "a9be7bfd",
+          "f9000bf3",
+          "910003fd"
+        ],
+        "words": 29,
+        "sha256": "b3fa633a63e60ab8897aee300473fb81d38361c0ec0ab597a9a11778f80689f2"
+      }
+    }
+  }
+]

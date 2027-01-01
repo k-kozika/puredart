@@ -24,10 +24,12 @@ public:
     struct Range {
         uintptr_t start;
         uintptr_t end;
+        bool writable;
     };
 
     static MemoryMap read();
     bool mapped(uintptr_t address, size_t length = 1) const noexcept;
+    bool writable(uintptr_t address, size_t length) const noexcept;
 
 private:
     std::vector<Range> ranges_;
@@ -59,8 +61,13 @@ public:
     [[nodiscard]] std::optional<std::string> string() const;
 
 private:
+    friend class CollectionReader;
+    friend class FieldReader;
+
     const MemoryMap& memory() const noexcept;
 
+    bool mutable_instance(uint32_t canonical_tag_mask) const noexcept;
+    bool write_smi(size_t offset, int64_t value) const noexcept;
     [[nodiscard]] std::optional<uintptr_t> raw_field(uint32_t offset) const noexcept;
 
     uintptr_t tagged_{};

@@ -28,6 +28,8 @@ struct Redirect {
     bool preserve_ip = false;
     // Register used as the target convention's stack pointer (31 = CPU SP).
     uint8_t stack_register = 31;
+    // When set, require this exact instruction at entry before any relocation.
+    uint32_t expected_instruction = 0;
 };
 
 // Prepare a batch before publishing any branch. A null handles output retains

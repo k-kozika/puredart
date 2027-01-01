@@ -11,7 +11,7 @@ import pathlib
 import re
 import sys
 
-from profile_fields import PROFILE_FIELDS
+from profile_fields import profile_header, validate_profile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -103,6 +103,7 @@ def extract(path, version, llvm):
         "module_runtime_offset": module_runtime,
         "pointer_key_offset": key_offset,
     }
+    validate_profile(result)
     return result, dis
 
 
@@ -116,12 +117,5 @@ if __name__ == "__main__":
     result, dis = extract(a.elf, a.version, a.llvm)
     a.output.write_text(json.dumps(result, indent=2) + "\n")
     a.output.with_suffix(".disasm").write_text(dis)
-    a.output.with_suffix(".h").write_text(
-        '#pragma once\n#include "purehermes/purehermes.h"\ninline purehermes::RuntimeProfile test_profile() { return {'
-        + ", ".join(
-            json.dumps(v) if isinstance(v, (str, bool)) else str(v)
-            for v in (result[key] for key in PROFILE_FIELDS)
-        )
-        + "}; }\n"
-    )
+    a.output.with_suffix(".h").write_text(profile_header(result, "test_profile"))
     print(json.dumps(result))

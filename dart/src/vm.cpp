@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace puredart::vm {
@@ -31,12 +32,12 @@ void append_utf8(std::string& result, uint32_t code_point) {
 }
 
 bool range_access(const std::vector<MemoryMap::Range>& ranges, uintptr_t address,
-                  size_t length) noexcept {
+                  size_t length, bool writable) noexcept {
     if (length == 0) return true;
     const uintptr_t end = address + length;
     if (end < address) return false;
     for (const MemoryMap::Range& range : ranges) {
-        if (address >= range.start && end <= range.end) {
+        if (address >= range.start && end <= range.end && (!writable || range.writable)) {
             return true;
         }
     }
@@ -50,7 +51,7 @@ uint64_t heap_from_register(uintptr_t heap_register) noexcept {
 }
 
 uintptr_t decompress(uint32_t compressed, uint64_t heap) noexcept {
-    return static_cast<uintptr_t>(heap + static_cast<int32_t>(compressed));
+    return static_cast<uintptr_t>(heap + compressed);
 }
 
 uintptr_t untag(uintptr_t tagged) noexcept {
@@ -78,7 +79,7 @@ MemoryMap MemoryMap::read() {
         if (std::sscanf(line, "%llx-%llx %7s", &start, &end, permissions) != 3 ||
             permissions[0] != 'r') continue;
         map.ranges_.push_back(
-            {static_cast<uintptr_t>(start), static_cast<uintptr_t>(end)});
+            {static_cast<uintptr_t>(start), static_cast<uintptr_t>(end), permissions[1] == 'w'});
     }
     std::fclose(file);
 #endif
@@ -86,13 +87,21 @@ MemoryMap MemoryMap::read() {
 }
 
 bool MemoryMap::mapped(uintptr_t address, size_t length) const noexcept {
-    return range_access(ranges_, address, length);
+    return range_access(ranges_, address, length, false);
+}
+
+bool MemoryMap::writable(uintptr_t address, size_t length) const noexcept {
+    return range_access(ranges_, address, length, true);
 }
 
 uint32_t class_id(uintptr_t address, const MemoryMap& map) noexcept {
     if (!map.mapped(address, sizeof(uint32_t))) return 0;
-    const auto& layout = meta::puredart_bundle().layout;
-    const uint32_t tags = *reinterpret_cast<const uint32_t*>(address);
+    const auto& bundle = meta::puredart_bundle();
+    if (bundle.abi_version != PUREDART_META_VERSION) return 0;
+    const auto& layout = bundle.layout;
+    if (layout.class_id_tag_pos >= 32) return 0;
+    uint32_t tags;
+    std::memcpy(&tags, reinterpret_cast<const void*>(address), sizeof(tags));
     return (tags >> layout.class_id_tag_pos) & layout.class_id_tag_mask;
 }
 
@@ -124,11 +133,38 @@ bool Object::valid() const noexcept {
 }
 
 uint32_t Object::cid() const noexcept {
-    return is_smi() ? meta::puredart_bundle().layout.smi_cid : class_id(address(), memory());
+    if (!is_smi()) return class_id(address(), memory());
+    const auto& bundle = meta::puredart_bundle();
+    return bundle.abi_version == PUREDART_META_VERSION ? bundle.layout.smi_cid : 0;
 }
 
 const meta::ClassInfo* Object::class_info() const noexcept {
     return meta::class_by_id(cid());
+}
+
+bool Object::mutable_instance(uint32_t canonical_tag_mask) const noexcept {
+    if (!canonical_tag_mask || is_smi() || !memory().mapped(address(), sizeof(uint32_t)))
+        return false;
+    uint32_t tags;
+    std::memcpy(&tags, reinterpret_cast<const void*>(address()), sizeof(tags));
+    return (tags & canonical_tag_mask) == 0;
+}
+
+bool Object::write_smi(size_t offset, int64_t value) const noexcept {
+    constexpr int64_t min = -(int64_t{1} << 30);
+    constexpr int64_t max = (int64_t{1} << 30) - 1;
+    if (value < min || value > max || offset > std::numeric_limits<uintptr_t>::max() - address())
+        return false;
+    const auto slot = address() + offset;
+    if (!memory().writable(slot, sizeof(uint32_t))) return false;
+    uint32_t old;
+    std::memcpy(&old, reinterpret_cast<const void*>(slot), sizeof(old));
+    // Keep the representation and Dart type of the existing slot. Heap
+    // references require the VM's mutation and write-barrier path.
+    if (is_heap_object(old)) return false;
+    const uint32_t encoded = static_cast<uint32_t>(value * 2);
+    std::memcpy(reinterpret_cast<void*>(slot), &encoded, sizeof(encoded));
+    return true;
 }
 
 std::optional<uintptr_t> Object::raw_field(uint32_t offset) const noexcept {
@@ -140,7 +176,9 @@ std::optional<uintptr_t> Object::raw_field(uint32_t offset) const noexcept {
 std::optional<int64_t> Object::integer() const noexcept {
     if (!valid()) return std::nullopt;
     if (is_smi()) return as_smi();
-    const auto& layout = meta::puredart_bundle().layout;
+    const auto& bundle = meta::puredart_bundle();
+    if (bundle.abi_version != PUREDART_META_VERSION) return std::nullopt;
+    const auto& layout = bundle.layout;
     if (cid() != layout.mint_cid ||
         !memory().mapped(address() + layout.instance_size, sizeof(int64_t))) {
         return std::nullopt;
@@ -149,7 +187,9 @@ std::optional<int64_t> Object::integer() const noexcept {
 }
 
 std::optional<bool> Object::boolean() const noexcept {
-    const auto& layout = meta::puredart_bundle().layout;
+    const auto& bundle = meta::puredart_bundle();
+    if (bundle.abi_version != PUREDART_META_VERSION) return std::nullopt;
+    const auto& layout = bundle.layout;
     if (!valid() || cid() != layout.bool_cid ||
         !memory().mapped(address() + layout.instance_size, sizeof(uint8_t))) {
         return std::nullopt;
@@ -159,7 +199,9 @@ std::optional<bool> Object::boolean() const noexcept {
 
 std::optional<double> Object::number() const noexcept {
     if (const auto integer_value = integer()) return static_cast<double>(*integer_value);
-    const auto& layout = meta::puredart_bundle().layout;
+    const auto& bundle = meta::puredart_bundle();
+    if (bundle.abi_version != PUREDART_META_VERSION) return std::nullopt;
+    const auto& layout = bundle.layout;
     if (!valid() || cid() != layout.double_cid ||
         !memory().mapped(address() + layout.instance_size, sizeof(double))) {
         return std::nullopt;
@@ -169,7 +211,9 @@ std::optional<double> Object::number() const noexcept {
 
 std::optional<std::string> Object::string() const {
     if (!valid()) return std::nullopt;
-    const auto& layout = meta::puredart_bundle().layout;
+    const auto& bundle = meta::puredart_bundle();
+    if (bundle.abi_version != PUREDART_META_VERSION) return std::nullopt;
+    const auto& layout = bundle.layout;
     const bool one_byte = cid() == layout.one_byte_string_cid;
     if (!one_byte && cid() != layout.two_byte_string_cid) return std::nullopt;
     const auto length_value = raw_field(layout.string_length_offset);

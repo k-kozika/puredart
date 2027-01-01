@@ -108,6 +108,8 @@ int main() {
 
     expect(vm::smi_value(84) == 42, "Smi decode");
     expect(vm::untag(0x1001) == 0x1000, "heap tag removal");
+    expect(vm::decompress(0x80000001u, 0x700000000000ULL) == 0x700080000001ULL,
+           "compressed heap pointer offset is unsigned");
     expect(vm::decompress(0xb8e1f1, 0x700000000000ULL) == 0x700000b8e1f1ULL,
            "compressed pointer decode");
     expect(vm::Object::from_compressed(0xb8e1f1, 0x700000000000ULL).tagged() ==

@@ -111,6 +111,63 @@ int main() {
             rejects([&] { plan.map_literal({uint32_t(b.strings().size())}, "bad"); });
             check(plan.install({}, {}).state == purehermes::InstallState::unsupported,
                   "host runtime disabled");
+            {
+                const auto digest = purehermes::sha256(b.bytes().data(), b.bytes().size());
+                check(digest.size() == 32, "sha256 length");
+                std::vector<uint32_t> offsets, sizes;
+                for (const auto& fn : b.functions()) {
+                    offsets.push_back(fn.offset);
+                    sizes.push_back(fn.size);
+                }
+                std::vector<uint32_t> rets = f.returns;
+                std::string literal = "+1";
+                purehermes::MetadataString str{title, 0, uint32_t(literal.size()), 0, {0, 0, 0}};
+                purehermes::MetadataFunction fn{};
+                fn.id = f.id;
+                fn.offset = f.offset;
+                fn.size = f.size;
+                fn.registers = f.registers;
+                fn.returns_begin = 0;
+                fn.returns_count = uint32_t(rets.size());
+                purehermes::Metadata meta{};
+                meta.version = b.version();
+                meta.length = uint32_t(b.bytes().size());
+                std::copy(digest.begin(), digest.end(), meta.digest);
+                meta.ret_opcode = b.bytes().at(f.offset + f.returns.front());
+                meta.has_ret = 1;
+                meta.properties_complete = 0;
+                meta.function_count = uint32_t(b.functions().size());
+                meta.returns = rets.data();
+                meta.returns_count = uint32_t(rets.size());
+                meta.functions = &fn;
+                meta.functions_count = 1;
+                meta.strings = &str;
+                meta.strings_count = 1;
+                meta.string_data = literal.data();
+                meta.string_data_length = uint32_t(literal.size());
+                meta.offsets = offsets.data();
+                meta.sizes = sizes.data();
+                purehermes::HookPlan meta_plan(meta);
+                meta_plan.on_return({f.id}, [](auto& c) { c.set_number(1); });
+                meta_plan.map_literal({title}, "+2");
+                rejects([&] {
+                    purehermes::HookPlan bad(meta);
+                    bad.watch_properties([](auto&) {});
+                });
+                rejects([&] {
+                    purehermes::HookPlan bad(meta);
+                    bad.on_return({uint32_t(b.functions().size())}, [](auto&) {});
+                });
+                rejects([&] {
+                    purehermes::HookPlan bad(meta);
+                    bad.map_literal({uint32_t(b.strings().size())}, "+3");
+                });
+                check(meta_plan.install({}, {}).state == purehermes::InstallState::unsupported,
+                      "metadata host runtime disabled");
+                meta.properties_complete = 1;
+                purehermes::HookPlan props(meta);
+                props.watch_properties([](auto&) {});
+            }
             auto bytes = b.bytes();
             set(bytes, 8, 100);
             rejects([&] { purehermes::Bundle::read(bytes.data(), bytes.size()); });

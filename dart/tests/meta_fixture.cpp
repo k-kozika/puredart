@@ -111,7 +111,11 @@ const LookupIndex* constants_by_key() {
 
 const Bundle& blutter_bundle() {
     static const Bundle bundle = {
+#ifdef PURE_TEST_STALE_METADATA
+        kAbiVersion - 1,
+#else
         5u,
+#endif
         2, symbols(),
         3, kClasses, classes_by_name(),
         2, kConstants, constants_by_key(),
